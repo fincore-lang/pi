@@ -1,0 +1,94 @@
+// Package tui provides the minimalist interactive ANSI terminal interface for finc-pi.
+// Capability ceiling: `Stdio, Div` ONLY — zero FS, zero Net, zero Exec, zero Env.
+package tui with Stdio, Div
+
+const (
+	AnsiReset  = "\x1b[0m"
+	AnsiBold   = "\x1b[1m"
+	AnsiDim    = "\x1b[2m"
+	AnsiCyan   = "\x1b[36m"
+	AnsiGreen  = "\x1b[32m"
+	AnsiAmber  = "\x1b[33m"
+	AnsiPurple = "\x1b[35m"
+	AnsiRed    = "\x1b[31m"
+)
+
+func PrintBanner(io Stdio, provider string, model string, walPath string) {
+	var buf [512]byte
+	n := formatTo(buf[:],
+		"%s%sfinc-pi%s %s(v0.1 · pure FinCore · zero-libc TLS 1.3 · durable WAL)%s\n"+
+			"  provider=%s%s%s  model=%s%s%s  wal=%s%s%s\n"+
+			"  %scaps isolated: protocol/extensions=pure · tools=FS,Exec · llm=Net · tui=Stdio%s\n"+
+			"  %stype a prompt or /help · /tree · /fork <seq> · /model <name> · /provider <p> · /quit%s\n\n",
+		AnsiBold, AnsiCyan, AnsiReset, AnsiDim, AnsiReset,
+		AnsiGreen, provider, AnsiReset, AnsiPurple, model, AnsiReset, AnsiAmber, walPath, AnsiReset,
+		AnsiDim, AnsiReset,
+		AnsiDim, AnsiReset)
+	_ = io.WriteStdout(buf[:n])
+}
+
+func PrintHelp(io Stdio) {
+	msg := "\x1b[36mSlash commands (pure extensions):\x1b[0m\n" +
+		"  /help              Show this help\n" +
+		"  /status            Show provider, model, conversation & WAL stats\n" +
+		"  /tree              Show durable WAL branch tree\n" +
+		"  /fork <seq>        Time-travel fork session at entry #<seq>\n" +
+		"  /compact           Compact conversation history via pure ContextCompactor\n" +
+		"  /model <name>      Switch active model mid-session\n" +
+		"  /provider <name>   Switch provider (anthropic | openai | ollama)\n" +
+		"  /quit              Exit cleanly\n"
+	_ = io.WriteStdout(strView(msg))
+}
+
+func PrintPrompt(io Stdio, headSeq u32, provider string) {
+	var buf [128]byte
+	n := formatTo(buf[:], "%s[%s #%d]%s %s>%s ", AnsiDim, provider, u64(headSeq), AnsiReset, AnsiCyan, AnsiReset)
+	_ = io.WriteStdout(buf[:n])
+}
+
+func PrintToolBanner(io Stdio, name const []byte, args const []byte) {
+	var buf [512]byte
+	show := len(args)
+	if show > 120 {
+		show = 120
+	}
+	n := formatTo(buf[:], "\n%s[tool:%s]%s %s\n", AnsiAmber, bytesToStr(name), AnsiReset, bytesToStr(args[:show]))
+	_ = io.WriteStdout(buf[:n])
+}
+
+func PrintToolResult(io Stdio, res const []byte, replayed bool) {
+	var buf [512]byte
+	show := len(res)
+	if show > 240 {
+		show = 240
+	}
+	tag := "live"
+	if replayed {
+		tag = "WAL replay"
+	}
+	n := formatTo(buf[:], "%s  └─ (%s, %d B): %s%s\n", AnsiDim, tag, u64(len(res)), bytesToStr(res[:show]), AnsiReset)
+	_ = io.WriteStdout(buf[:n])
+}
+
+// ReadLine reads one newline-terminated prompt line from stdin into `dst`.
+// Returns `(lineLen, eof)`.
+func ReadLine(io Stdio, dst []byte) (usize, bool) with Div {
+	pos := usize(0)
+	var ch [1]byte
+	for {
+		n, err := io.ReadStdin(ch[:])
+		if err != nil || n == 0 {
+			return pos, true
+		}
+		if ch[0] == '\r' {
+			continue
+		}
+		if ch[0] == '\n' {
+			return pos, false
+		}
+		if pos < len(dst) {
+			dst[pos] = ch[0]
+			pos++
+		}
+	}
+}

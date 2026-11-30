@@ -1,0 +1,333 @@
+// finc-pi — Minimalist, Capability-Isolated, Durable Terminal Coding Agent.
+//
+// Built 100% in FinCore: zero libc, zero OpenSSL, zero Node/GC, native TLS 1.3,
+// tree-structured durable WAL (crash recovery + time-travel /fork), and
+// compile-time capability isolation across every package.
+package main with Stdio, Env, FS, Exec, Net, Syscall, Div, Unsafe
+
+import (
+	"std/strings"
+	"github.com/rosenk/finc-pi/protocol"
+	"github.com/rosenk/finc-pi/extensions"
+	"github.com/rosenk/finc-pi/session"
+	"github.com/rosenk/finc-pi/tools"
+	"github.com/rosenk/finc-pi/llm"
+	"github.com/rosenk/finc-pi/tui"
+)
+
+var (
+	conv       protocol.Conversation
+	turn       protocol.TurnResult
+	sessStore  session.Store
+	inputBuf   [8192]byte
+	toolResBuf [16384]byte
+	treeBuf    [8192]byte
+	modelBuf   [128]byte
+	walPathBuf [256]byte
+	apiKeyBuf  [256]byte
+)
+
+func parseU32Dec(s const []byte) u32 {
+	var v u32 = 0
+	for i := usize(0); i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			break
+		}
+		v = v*10 + u32(s[i]-'0')
+	}
+	return v
+}
+
+func copyToBuf(dst []byte, src const []byte) usize {
+	n := len(src)
+	if n > len(dst) {
+		n = len(dst)
+	}
+	for i := usize(0); i < n; i++ {
+		dst[i] = src[i]
+	}
+	return n
+}
+
+func loadAPIKey(env Env, provider u8) usize {
+	if provider == protocol.ProviderAnthropic {
+		if v, ok := env.GetEnv("ANTHROPIC_API_KEY"); ok {
+			return copyToBuf(apiKeyBuf[:], strView(v))
+		}
+	} else if provider == protocol.ProviderOpenAI {
+		if v, ok := env.GetEnv("OPENAI_API_KEY"); ok {
+			return copyToBuf(apiKeyBuf[:], strView(v))
+		}
+	}
+	return 0
+}
+
+func runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg llm.Config, walPath string, prompt const []byte) error with Div, Unsafe {
+	if conv.Count+4 >= protocol.MaxMessages {
+		_ = extensions.CompactConversation(&conv, 12)
+	}
+	_ = conv.Append(protocol.RoleUser, prompt, strView(""), strView(""))
+	_ = sessStore.CommitStepBytes("user_prompt", prompt)
+	_ = sessStore.Save(fs, walPath)
+
+	for step := usize(0); step < 16; step++ {
+		var err error = nil
+		handle {
+			err = llm.StreamTurn(net, sys, cfg, &conv, &turn)
+		} with llm.StreamSink {
+			emitDelta(chunk) -> {
+				_ = io.WriteStdout(chunk)
+				resume()
+			}
+		}
+		if err != nil {
+			var eb [128]byte
+			en := formatTo(eb[:], "\n%s[llm error: check provider/API key/network]%s\n", tui.AnsiRed, tui.AnsiReset)
+			_ = io.WriteStderr(eb[:en])
+			return err
+		}
+		if turn.TextLen > 0 {
+			_ = io.WriteStdout(strView("\n"))
+			_ = conv.Append(protocol.RoleAssistant, turn.Text[:turn.TextLen], strView(""), strView(""))
+			_ = sessStore.CommitStepBytes("assistant_text", turn.Text[:turn.TextLen])
+			_ = sessStore.Save(fs, walPath)
+		}
+		if turn.ToolCount == 0 {
+			break
+		}
+		for ti := usize(0); ti < turn.ToolCount; ti++ {
+			tc := &turn.Tools[ti]
+			tname := tc.Name[:tc.NameLen]
+			targs := tc.Args[:tc.ArgsLen]
+			tid := tc.ID[:tc.IDLen]
+			tui.PrintToolBanner(io, tname, targs)
+
+			var keyBuf [96]byte
+			kn := formatTo(keyBuf[:], "tool:%s:%s", bytesToStr(tname), bytesToStr(tid))
+			var rlen usize = 0
+			replayed := false
+			if rn, ok := sessStore.ReplayStepBytes(bytesToStr(keyBuf[:kn]), toolResBuf[:]); ok {
+				rlen = rn
+				replayed = true
+			} else {
+				rlen = tools.Dispatch(fs, ex, tname, targs, toolResBuf[:])
+				_ = sessStore.CommitStepBytes(bytesToStr(keyBuf[:kn]), toolResBuf[:rlen])
+				_ = sessStore.Save(fs, walPath)
+			}
+			tui.PrintToolResult(io, toolResBuf[:rlen], replayed)
+			_ = conv.Append(protocol.RoleToolCall, targs, tname, tid)
+			_ = conv.Append(protocol.RoleToolResult, toolResBuf[:rlen], tname, tid)
+		}
+	}
+	return nil
+}
+
+// runSelfTest verifies the full agent stack offline (protocol + pure extensions +
+// durable WAL persistence/replay/fork + isolated read/write/edit/bash tools).
+func runSelfTest(io Stdio, fs FS, ex Exec) error with Div {
+	conv.Reset()
+	sessStore.Reset()
+
+	// 1. Pure extensions: slash commands + dangerous bash guard + compaction
+	sc := extensions.ParseSlashCommand(strView("/fork 2"))
+	if sc.Kind != extensions.CmdFork {
+		return ErrIO
+	}
+	okSafe, _ := extensions.GuardBashCommand(strView("rm -rf /"))
+	if okSafe {
+		return ErrIO
+	}
+
+	// 2. Tools: write -> edit -> read -> bash (with empty env!)
+	var res [1024]byte
+	_ = tools.Dispatch(fs, ex, strView("write"), strView("{\"path\":\"/tmp/finc_pi_selftest.txt\",\"content\":\"hello world\"}"), res[:])
+	_ = tools.Dispatch(fs, ex, strView("edit"), strView("{\"path\":\"/tmp/finc_pi_selftest.txt\",\"old\":\"world\",\"new\":\"fincore\"}"), res[:])
+	rn := tools.Dispatch(fs, ex, strView("read"), strView("{\"path\":\"/tmp/finc_pi_selftest.txt\"}"), res[:])
+	if !strings.EqualStr(res[:rn], "hello fincore") {
+		return ErrIO
+	}
+	bn := tools.Dispatch(fs, ex, strView("bash"), strView("{\"command\":\"printf ok\"}"), res[:])
+	if !strings.Contains(res[:bn], strView("[exit=0]")) || !strings.Contains(res[:bn], strView("ok")) {
+		return ErrIO
+	}
+
+	// 3. Durable WAL save -> reset -> reload -> replay -> time-travel fork
+	_ = sessStore.CommitStepBytes("user_prompt", strView("refactor main"))
+	_ = sessStore.CommitStepBytes("tool:read:1", res[:rn])
+	sessStore.Save(fs, "/tmp/finc_pi_selftest.wal")?
+
+	sessStore.Reset()
+	rec, err := sessStore.Load(fs, "/tmp/finc_pi_selftest.wal")
+	if err != nil || rec != 2 {
+		return ErrIO
+	}
+	var outTmp [256]byte
+	r1, ok1 := sessStore.ReplayStepBytes("user_prompt", outTmp[:])
+	if !ok1 || !strings.EqualStr(outTmp[:r1], "refactor main") {
+		return ErrIO
+	}
+	sessStore.ForkAt(1)
+	_, ok2 := sessStore.ReplayStepBytes("user_prompt", outTmp[:])
+	if !ok2 {
+		return ErrIO
+	}
+	_ = sessStore.CommitStepBytes("tool:bash:2", strView("alt-branch"))
+	if sessStore.Journal.Count != 3 || sessStore.Journal.Entries[2].ParentSeq != 1 {
+		return ErrIO
+	}
+
+	// 4. Protocol SSE delta + tool_use parsing
+	turn.Reset()
+	var delta [128]byte
+	dn, _ := protocol.ParseSSEData(protocol.ProviderAnthropic,
+		strView("{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}"), &turn, delta[:])
+	if dn != 2 || !strings.EqualStr(delta[:dn], "hi") {
+		return ErrIO
+	}
+
+	var msg [256]byte
+	mn := formatTo(msg[:], "finc-pi self-test: tools=ok guard=ok wal_recovered=%d fork_entries=%d sse=ok\n",
+		u64(rec), u64(sessStore.Journal.Count))
+	return io.WriteStdout(msg[:mn])
+}
+
+func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Div, Unsafe {
+	provider := protocol.ProviderOllama
+	if k, ok := env.GetEnv("ANTHROPIC_API_KEY"); ok && len(k) > 0 {
+		provider = protocol.ProviderAnthropic
+	} else if k2, ok2 := env.GetEnv("OPENAI_API_KEY"); ok2 && len(k2) > 0 {
+		provider = protocol.ProviderOpenAI
+	}
+
+	modelLen := copyToBuf(modelBuf[:], strView(protocol.DefaultModel(provider)))
+	walLen := copyToBuf(walPathBuf[:], strView(".finc-pi.wal"))
+	var forkSeq u32 = 0
+	var printPrompt [2048]byte
+	printLen := usize(0)
+	selfTest := false
+	customModel := false
+
+	argc := env.ArgsCount()
+	for i := usize(1); i < argc; i++ {
+		arg := strView(env.Arg(i))
+		if strings.EqualStr(arg, "--test") || strings.EqualStr(arg, "-t") {
+			selfTest = true
+		} else if len(arg) > 11 && strings.Equal(arg[:11], strView("--provider=")) {
+			if p, ok := protocol.ParseProvider(arg[11:]); ok {
+				provider = p
+				if !customModel {
+					modelLen = copyToBuf(modelBuf[:], strView(protocol.DefaultModel(provider)))
+				}
+			}
+		} else if len(arg) > 8 && strings.Equal(arg[:8], strView("--model=")) {
+			modelLen = copyToBuf(modelBuf[:], arg[8:])
+			customModel = true
+		} else if len(arg) > 6 && strings.Equal(arg[:6], strView("--wal=")) {
+			walLen = copyToBuf(walPathBuf[:], arg[6:])
+		} else if len(arg) > 7 && strings.Equal(arg[:7], strView("--fork=")) {
+			forkSeq = parseU32Dec(arg[7:])
+		} else if len(arg) > 8 && strings.Equal(arg[:8], strView("--print=")) {
+			printLen = copyToBuf(printPrompt[:], arg[8:])
+		}
+	}
+
+	if selfTest {
+		return runSelfTest(io, fs, ex)
+	}
+
+	conv.Reset()
+	sessStore.Reset()
+	walPath := bytesToStr(walPathBuf[:walLen])
+	if rec, err := sessStore.Load(fs, walPath); err == nil && rec > 0 {
+		if forkSeq > 0 {
+			sessStore.ForkAt(forkSeq)
+		}
+	}
+
+	apiKeyLen := loadAPIKey(env, provider)
+	cfg := llm.Config{
+		Provider:  provider,
+		Model:     bytesToStr(modelBuf[:modelLen]),
+		APIKey:    bytesToStr(apiKeyBuf[:apiKeyLen]),
+		DNSServer: "1.1.1.1:53",
+		OllamaIP:  "127.0.0.1:11434",
+	}
+
+	if printLen > 0 {
+		return runAgentPrompt(io, fs, ex, net, sys, cfg, walPath, printPrompt[:printLen])
+	}
+
+	tui.PrintBanner(io, protocol.ProviderName(cfg.Provider), cfg.Model, walPath)
+
+	for {
+		tui.PrintPrompt(io, sessStore.Cur.CurrentSeq, protocol.ProviderName(cfg.Provider))
+		n, eof := tui.ReadLine(io, inputBuf[:])
+		if eof && n == 0 {
+			_ = io.WriteStdout(strView("\n"))
+			return nil
+		}
+		line := inputBuf[:n]
+		if len(line) == 0 {
+			continue
+		}
+		sc := extensions.ParseSlashCommand(line)
+		if sc.Kind == extensions.CmdQuit {
+			return nil
+		}
+		if sc.Kind == extensions.CmdHelp {
+			tui.PrintHelp(io)
+			continue
+		}
+		if sc.Kind == extensions.CmdTree {
+			tn := sessStore.FormatTree(treeBuf[:])
+			_ = io.WriteStdout(treeBuf[:tn])
+			continue
+		}
+		if sc.Kind == extensions.CmdStatus {
+			var sb [256]byte
+			sn := formatTo(sb[:], "provider=%s model=%s msgs=%d wal_entries=%d head=#%d\n",
+				protocol.ProviderName(cfg.Provider), cfg.Model, u64(conv.Count), u64(sessStore.Journal.Count), u64(sessStore.Cur.CurrentSeq))
+			_ = io.WriteStdout(sb[:sn])
+			continue
+		}
+		if sc.Kind == extensions.CmdCompact {
+			dropped := extensions.CompactConversation(&conv, 8)
+			var cb [128]byte
+			cn := formatTo(cb[:], "compacted %d messages (now %d)\n", u64(dropped), u64(conv.Count))
+			_ = io.WriteStdout(cb[:cn])
+			continue
+		}
+		if sc.Kind == extensions.CmdFork {
+			targetSeq := parseU32Dec(line[sc.ArgOff : sc.ArgOff+sc.ArgLen])
+			sessStore.ForkAt(targetSeq)
+			var fb [128]byte
+			fn := formatTo(fb[:], "time-travel forked at entry #%d\n", u64(targetSeq))
+			_ = io.WriteStdout(fb[:fn])
+			continue
+		}
+		if sc.Kind == extensions.CmdModel && sc.ArgLen > 0 {
+			modelLen = copyToBuf(modelBuf[:], line[sc.ArgOff:sc.ArgOff+sc.ArgLen])
+			cfg.Model = bytesToStr(modelBuf[:modelLen])
+			var mb [128]byte
+			mn := formatTo(mb[:], "switched model -> %s\n", cfg.Model)
+			_ = io.WriteStdout(mb[:mn])
+			continue
+		}
+		if sc.Kind == extensions.CmdProvider && sc.ArgLen > 0 {
+			if p, ok := protocol.ParseProvider(line[sc.ArgOff : sc.ArgOff+sc.ArgLen]); ok {
+				cfg.Provider = p
+				modelLen = copyToBuf(modelBuf[:], strView(protocol.DefaultModel(p)))
+				cfg.Model = bytesToStr(modelBuf[:modelLen])
+				apiKeyLen = loadAPIKey(env, p)
+				cfg.APIKey = bytesToStr(apiKeyBuf[:apiKeyLen])
+				var pb [160]byte
+				pn := formatTo(pb[:], "switched provider -> %s (model=%s)\n", protocol.ProviderName(p), cfg.Model)
+				_ = io.WriteStdout(pb[:pn])
+			} else {
+				_ = io.WriteStdout(strView("unknown provider (use: anthropic | openai | ollama)\n"))
+			}
+			continue
+		}
+		_ = runAgentPrompt(io, fs, ex, net, sys, cfg, walPath, line)
+	}
+}

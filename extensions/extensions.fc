@@ -1,0 +1,113 @@
+// Package extensions demonstrates FinCore's compile-time capability-isolated
+// agent extensions (`package extensions pure`):
+//
+// Unlike Node/TypeScript plugins in pi.dev (which inherit full ambient authority
+// over fs, child_process, net, and process.env), FinCore's compiler (`E5004`)
+// mathematically proves that pure extensions CANNOT read files, spawn shells,
+// access API keys, or touch the network — while still transforming context,
+// guarding dangerous commands, and providing custom slash commands!
+package extensions pure
+
+import (
+	"std/strings"
+	"github.com/rosenk/finc-pi/protocol"
+)
+
+const (
+	CmdNone     u8 = 0
+	CmdHelp     u8 = 1
+	CmdQuit     u8 = 2
+	CmdStatus   u8 = 3
+	CmdTree     u8 = 4
+	CmdFork     u8 = 5
+	CmdCompact  u8 = 6
+	CmdModel    u8 = 7
+	CmdProvider u8 = 8
+)
+
+type SlashCmd struct {
+	Kind   u8
+	ArgOff usize
+	ArgLen usize
+}
+
+// ParseSlashCommand parses interactive Pi-style `/command arg` directives.
+func ParseSlashCommand(line const []byte) SlashCmd {
+	var out SlashCmd
+	if len(line) == 0 || line[0] != '/' {
+		return out
+	}
+	sp := usize(1)
+	for ; sp < len(line); sp++ {
+		if line[sp] == ' ' || line[sp] == '\t' {
+			break
+		}
+	}
+	cmd := line[1:sp]
+	argStart := sp
+	for ; argStart < len(line); argStart++ {
+		if line[argStart] != ' ' && line[argStart] != '\t' {
+			break
+		}
+	}
+	argEnd := len(line)
+	for step := usize(0); step < len(line); step++ {
+		if argEnd <= argStart || (line[argEnd-1] != ' ' && line[argEnd-1] != '\t' && line[argEnd-1] != '\r' && line[argEnd-1] != '\n') {
+			break
+		}
+		argEnd--
+	}
+	out.ArgOff = argStart
+	out.ArgLen = argEnd - argStart
+
+	if strings.EqualStr(cmd, "help") || strings.EqualStr(cmd, "h") {
+		out.Kind = CmdHelp
+	} else if strings.EqualStr(cmd, "quit") || strings.EqualStr(cmd, "exit") || strings.EqualStr(cmd, "q") {
+		out.Kind = CmdQuit
+	} else if strings.EqualStr(cmd, "status") {
+		out.Kind = CmdStatus
+	} else if strings.EqualStr(cmd, "tree") {
+		out.Kind = CmdTree
+	} else if strings.EqualStr(cmd, "fork") {
+		out.Kind = CmdFork
+	} else if strings.EqualStr(cmd, "compact") {
+		out.Kind = CmdCompact
+	} else if strings.EqualStr(cmd, "model") {
+		out.Kind = CmdModel
+	} else if strings.EqualStr(cmd, "provider") {
+		out.Kind = CmdProvider
+	}
+	return out
+}
+
+// GuardBashCommand is a pure safety extension that blocks obviously destructive
+// shell patterns before the `tools` package ever executes `bash`.
+func GuardBashCommand(cmd const []byte) (bool, string) {
+	if strings.Contains(cmd, strView("rm -rf /")) || strings.Contains(cmd, strView("rm -rf ~")) {
+		return false, "blocked by pure PromptGuard extension: destructive rm -rf"
+	}
+	if strings.Contains(cmd, strView("mkfs.")) || strings.Contains(cmd, strView("dd if=")) {
+		return false, "blocked by pure PromptGuard extension: raw disk write"
+	}
+	if strings.Contains(cmd, strView(":(){ :|:& };:")) {
+		return false, "blocked by pure PromptGuard extension: fork bomb"
+	}
+	return true, ""
+}
+
+// CompactConversation drops older middle turns while preserving the latest
+// `keepLast` messages so bounded static arenas never overflow.
+func CompactConversation(conv *protocol.Conversation, keepLast usize) usize {
+	if conv.Count <= keepLast || keepLast == 0 {
+		return 0
+	}
+	dropped := conv.Count - keepLast
+	var next protocol.Conversation
+	next.Reset()
+	_ = next.Append(protocol.RoleAssistant, strView("[context compacted by pure ContextCompactor extension]"), strView(""), strView(""))
+	for i := dropped; i < conv.Count; i++ {
+		_ = next.Append(conv.Msgs[i].Role, conv.MsgText(i), conv.MsgName(i), conv.MsgID(i))
+	}
+	*conv = next
+	return dropped
+}

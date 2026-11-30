@@ -1,0 +1,43 @@
+package protocol
+
+import (
+	"std/testing"
+	"std/json"
+	"std/strings"
+)
+
+func TestBuildRequestAndParseSSE(t *testing.T) {
+	var conv Conversation
+	conv.Reset()
+	t.Assert(conv.Append(RoleUser, strView("List files"), strView(""), strView("")), "append user msg")
+
+	var jb json.Builder[65536]
+	n := BuildRequestJSON(&jb, ProviderAnthropic, "claude-sonnet-4-20250514", &conv, 1024)
+	t.Assert(n > 100 && !jb.Overflowed(), "Anthropic request JSON built")
+	t.Assert(strings.Contains(jb.Bytes(), strView("\"bash\"")), "contains bash tool schema")
+	t.Assert(strings.Contains(jb.Bytes(), strView("\"edit\"")), "contains edit tool schema")
+
+	var turn TurnResult
+	turn.Reset()
+	var d [128]byte
+	dn1, stop1 := ParseSSEData(ProviderAnthropic,
+		strView("{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello \"}}"), &turn, d[:])
+	t.Assert(!stop1 && dn1 == 6 && strings.EqualStr(d[:dn1], "Hello "), "Anthropic text delta")
+
+	_, _ = ParseSSEData(ProviderAnthropic,
+		strView("{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read\"}}"), &turn, d[:])
+	_, _ = ParseSSEData(ProviderAnthropic,
+		strView("{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"main.fc\\\"}\"}}"), &turn, d[:])
+	t.AssertEqUint(u64(turn.ToolCount), 1, "parsed 1 Anthropic tool_use")
+	t.Assert(strings.EqualStr(turn.Tools[0].Name[:turn.Tools[0].NameLen], "read"), "tool name is read")
+	t.Assert(strings.EqualStr(turn.Tools[0].Args[:turn.Tools[0].ArgsLen], "{\"path\":\"main.fc\"}"), "tool args reconstructed")
+
+	// OpenAI SSE delta check
+	var turn2 TurnResult
+	turn2.Reset()
+	dn2, stop2 := ParseSSEData(ProviderOpenAI,
+		strView("{\"choices\":[{\"delta\":{\"content\":\"World\"}}]}"), &turn2, d[:])
+	t.Assert(!stop2 && dn2 == 5 && strings.EqualStr(d[:dn2], "World"), "OpenAI text delta")
+	_, done := ParseSSEData(ProviderOpenAI, strView("[DONE]"), &turn2, d[:])
+	t.Assert(done, "OpenAI [DONE] terminates stream")
+}

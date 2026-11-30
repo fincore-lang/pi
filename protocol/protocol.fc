@@ -1,0 +1,479 @@
+// Package protocol implements the pure, zero-GC LLM wire protocol for finc-pi:
+//   - Fixed-capacity conversation history (User / Assistant / ToolCall / ToolResult)
+//   - Multi-provider JSON request builders: Anthropic Messages, OpenAI Chat Completions, Ollama
+//   - Streaming SSE delta & tool-call parser (text deltas + tool_use/tool_calls)
+//   - Minimal Pi-style system prompt (<400 tokens)
+//
+// Sealed `pure`: zero I/O, zero Net, zero FS, zero Exec, zero Div, zero Unsafe.
+package protocol pure
+
+import (
+	"std/json"
+	"std/strings"
+)
+
+const (
+	ProviderAnthropic u8 = 0
+	ProviderOpenAI    u8 = 1
+	ProviderOllama    u8 = 2
+
+	RoleUser       u8 = 1
+	RoleAssistant  u8 = 2
+	RoleToolCall   u8 = 3
+	RoleToolResult u8 = 4
+
+	MaxMessages    usize = 64
+	MaxTextArena   usize = 131072 // 128 KiB static message arena
+	MaxToolCalls   usize = 8
+)
+
+const SystemPrompt = "You are finc-pi, a minimalist, capability-isolated coding agent. " +
+	"You have four tools: read(path), write(path, content), edit(path, old, new), and bash(command). " +
+	"Inspect files before editing, keep edits surgical and minimal, verify with tests, and be concise."
+
+type Message struct {
+	Role     u8
+	TextOff  u32
+	TextLen  u32
+	NameOff  u32 // tool name for RoleToolCall / RoleToolResult
+	NameLen  u32
+	IDOff    u32 // tool_call_id for RoleToolCall / RoleToolResult
+	IDLen    u32
+}
+
+// Conversation is a bounded, zero-GC message history arena.
+type Conversation struct {
+	Msgs     [MaxMessages]Message
+	Count    usize
+	Text     [MaxTextArena]byte
+	TextUsed usize
+}
+
+func (c *Conversation) Reset() {
+	c.Count = 0
+	c.TextUsed = 0
+}
+
+func (c *Conversation) allocBytes(b const []byte) (u32, u32, bool) {
+	if c.TextUsed+len(b) > MaxTextArena {
+		return 0, 0, false
+	}
+	off := c.TextUsed
+	for i := usize(0); i < len(b); i++ {
+		c.Text[off+i] = b[i]
+	}
+	c.TextUsed += len(b)
+	return u32(off), u32(len(b)), true
+}
+
+func (c *Conversation) Append(role u8, text const []byte, toolName const []byte, toolID const []byte) bool {
+	if c.Count >= MaxMessages {
+		return false
+	}
+	tOff, tLen, ok1 := c.allocBytes(text)
+	if !ok1 {
+		return false
+	}
+	nOff, nLen, ok2 := c.allocBytes(toolName)
+	if !ok2 {
+		return false
+	}
+	iOff, iLen, ok3 := c.allocBytes(toolID)
+	if !ok3 {
+		return false
+	}
+	c.Msgs[c.Count] = Message{
+		Role:    role,
+		TextOff: tOff,
+		TextLen: tLen,
+		NameOff: nOff,
+		NameLen: nLen,
+		IDOff:   iOff,
+		IDLen:   iLen,
+	}
+	c.Count++
+	return true
+}
+
+func (c const *Conversation) MsgText(idx usize) const []byte {
+	m := c.Msgs[idx]
+	return c.Text[usize(m.TextOff) : usize(m.TextOff+m.TextLen)]
+}
+
+func (c const *Conversation) MsgName(idx usize) const []byte {
+	m := c.Msgs[idx]
+	return c.Text[usize(m.NameOff) : usize(m.NameOff+m.NameLen)]
+}
+
+func (c const *Conversation) MsgID(idx usize) const []byte {
+	m := c.Msgs[idx]
+	return c.Text[usize(m.IDOff) : usize(m.IDOff+m.IDLen)]
+}
+
+// ToolCall holds one parsed tool invocation returned by an LLM turn.
+type ToolCall struct {
+	ID      [64]byte
+	IDLen   usize
+	Name    [32]byte
+	NameLen usize
+	Args    [4096]byte
+	ArgsLen usize
+}
+
+// TurnResult captures the streamed assistant text and any requested tool calls.
+type TurnResult struct {
+	Text      [16384]byte
+	TextLen   usize
+	Tools     [MaxToolCalls]ToolCall
+	ToolCount usize
+	StopReason [32]byte
+	StopLen    usize
+	InputToks  u64
+	OutputToks u64
+}
+
+func (r *TurnResult) Reset() {
+	r.TextLen = 0
+	r.ToolCount = 0
+	r.StopLen = 0
+	r.InputToks = 0
+	r.OutputToks = 0
+}
+
+func (r *TurnResult) AppendText(chunk const []byte) {
+	rem := len(r.Text) - r.TextLen
+	n := len(chunk)
+	if n > rem {
+		n = rem
+	}
+	for i := usize(0); i < n; i++ {
+		r.Text[r.TextLen+i] = chunk[i]
+	}
+	r.TextLen += n
+}
+
+func copyInto(dst []byte, src const []byte) usize {
+	n := len(src)
+	if n > len(dst) {
+		n = len(dst)
+	}
+	for i := usize(0); i < n; i++ {
+		dst[i] = src[i]
+	}
+	return n
+}
+
+// ProviderName returns the canonical lowercase name of a provider ID.
+func ProviderName(p u8) string {
+	if p == ProviderAnthropic {
+		return "anthropic"
+	}
+	if p == ProviderOpenAI {
+		return "openai"
+	}
+	return "ollama"
+}
+
+func ParseProvider(s const []byte) (u8, bool) {
+	if strings.EqualStr(s, "anthropic") || strings.EqualStr(s, "claude") {
+		return ProviderAnthropic, true
+	}
+	if strings.EqualStr(s, "openai") || strings.EqualStr(s, "gpt") {
+		return ProviderOpenAI, true
+	}
+	if strings.EqualStr(s, "ollama") || strings.EqualStr(s, "local") {
+		return ProviderOllama, true
+	}
+	return ProviderAnthropic, false
+}
+
+func DefaultModel(p u8) string {
+	if p == ProviderAnthropic {
+		return "claude-sonnet-4-20250514"
+	}
+	if p == ProviderOpenAI {
+		return "gpt-4o"
+	}
+	return "qwen2.5-coder:7b"
+}
+
+// ---------------------------------------------------------------------------
+// JSON Request Builders (Anthropic Messages API + OpenAI/Ollama Chat API)
+
+func emitToolSchema(jb *json.Builder[65536], isAnthropic bool, name string, desc string, p1 string, p2 string, p3 string) {
+	jb.BeginObject()
+	if !isAnthropic {
+		jb.FieldStr("type", "function")
+		jb.BeginObjectField("function")
+	}
+	jb.FieldStr("name", name)
+	jb.FieldStr("description", desc)
+	if isAnthropic {
+		jb.BeginObjectField("input_schema")
+	} else {
+		jb.BeginObjectField("parameters")
+	}
+	jb.FieldStr("type", "object")
+	jb.BeginObjectField("properties")
+	if len(p1) > 0 {
+		jb.BeginObjectField(p1)
+		jb.FieldStr("type", "string")
+		jb.EndObject()
+	}
+	if len(p2) > 0 {
+		jb.BeginObjectField(p2)
+		jb.FieldStr("type", "string")
+		jb.EndObject()
+	}
+	if len(p3) > 0 {
+		jb.BeginObjectField(p3)
+		jb.FieldStr("type", "string")
+		jb.EndObject()
+	}
+	jb.EndObject() // properties
+	jb.BeginArrayField("required")
+	if len(p1) > 0 {
+		jb.ElemStr(p1)
+	}
+	if len(p2) > 0 {
+		jb.ElemStr(p2)
+	}
+	if len(p3) > 0 {
+		jb.ElemStr(p3)
+	}
+	jb.EndArray()
+	jb.EndObject() // input_schema / parameters
+	if !isAnthropic {
+		jb.EndObject() // function
+	}
+	jb.EndObject()
+}
+
+// BuildRequestJSON builds a streaming JSON API request body for Anthropic, OpenAI, or Ollama.
+func BuildRequestJSON(jb *json.Builder[65536], provider u8, model string, conv const *Conversation, maxTokens u64) usize {
+	jb.Reset()
+	jb.BeginObject()
+	jb.FieldStr("model", model)
+	jb.FieldBool("stream", true)
+	if provider == ProviderAnthropic {
+		jb.FieldUint("max_tokens", maxTokens)
+		jb.FieldStr("system", SystemPrompt)
+	} else {
+		jb.FieldUint("max_tokens", maxTokens)
+	}
+
+	// Tools array (Pi's 4 foundational primitives: read, write, edit, bash)
+	isAnth := provider == ProviderAnthropic
+	jb.BeginArrayField("tools")
+	emitToolSchema(jb, isAnth, "read", "Read a file's contents", "path", "", "")
+	emitToolSchema(jb, isAnth, "write", "Create or overwrite a file", "path", "content", "")
+	emitToolSchema(jb, isAnth, "edit", "Replace exact target text in a file", "path", "old", "new")
+	emitToolSchema(jb, isAnth, "bash", "Run a shell command in the workspace", "command", "", "")
+	jb.EndArray()
+
+	// Messages array
+	jb.BeginArrayField("messages")
+	if !isAnth {
+		jb.BeginObject()
+		jb.FieldStr("role", "system")
+		jb.FieldStr("content", SystemPrompt)
+		jb.EndObject()
+	}
+	for i := usize(0); i < conv.Count; i++ {
+		m := conv.Msgs[i]
+		txt := conv.MsgText(i)
+		if m.Role == RoleUser {
+			jb.BeginObject()
+			jb.FieldStr("role", "user")
+			jb.FieldBytes("content", txt)
+			jb.EndObject()
+		} else if m.Role == RoleAssistant {
+			jb.BeginObject()
+			jb.FieldStr("role", "assistant")
+			jb.FieldBytes("content", txt)
+			jb.EndObject()
+		} else if m.Role == RoleToolCall {
+			tname := conv.MsgName(i)
+			tid := conv.MsgID(i)
+			jb.BeginObject()
+			jb.FieldStr("role", "assistant")
+			if isAnth {
+				jb.BeginArrayField("content")
+				jb.BeginObject()
+				jb.FieldStr("type", "tool_use")
+				jb.FieldBytes("id", tid)
+				jb.FieldBytes("name", tname)
+				jb.BeginObjectField("input")
+				jb.FieldBytes("raw", txt)
+				jb.EndObject()
+				jb.EndObject()
+				jb.EndArray()
+			} else {
+				jb.FieldNull("content")
+				jb.BeginArrayField("tool_calls")
+				jb.BeginObject()
+				jb.FieldBytes("id", tid)
+				jb.FieldStr("type", "function")
+				jb.BeginObjectField("function")
+				jb.FieldBytes("name", tname)
+				jb.FieldBytes("arguments", txt)
+				jb.EndObject()
+				jb.EndObject()
+				jb.EndArray()
+			}
+			jb.EndObject()
+		} else if m.Role == RoleToolResult {
+			tid := conv.MsgID(i)
+			if isAnth {
+				jb.BeginObject()
+				jb.FieldStr("role", "user")
+				jb.BeginArrayField("content")
+				jb.BeginObject()
+				jb.FieldStr("type", "tool_result")
+				jb.FieldBytes("tool_use_id", tid)
+				jb.FieldBytes("content", txt)
+				jb.EndObject()
+				jb.EndArray()
+				jb.EndObject()
+			} else {
+				jb.BeginObject()
+				jb.FieldStr("role", "tool")
+				jb.FieldBytes("tool_call_id", tid)
+				jb.FieldBytes("content", txt)
+				jb.EndObject()
+			}
+		}
+	}
+	jb.EndArray()
+	jb.EndObject()
+	return jb.Len()
+}
+
+// ---------------------------------------------------------------------------
+// Streaming SSE Delta Parser (Anthropic & OpenAI/Ollama formats)
+
+func firstObject(arr const []byte) (const []byte, bool) {
+	for i := usize(0); i < len(arr); i++ {
+		if arr[i] == '{' {
+			return arr[i:], true
+		}
+	}
+	return arr[:0], false
+}
+
+// ParseSSEData parses a single SSE `data: <json>` payload, updating `turn` and
+// writing any newly arrived text delta into `deltaOut` (returns delta byte length).
+func ParseSSEData(provider u8, data const []byte, turn *TurnResult, deltaOut []byte) (usize, bool) {
+	if len(data) == 0 || strings.EqualStr(data, "[DONE]") {
+		return 0, true // stream done
+	}
+	var unesc [4096]byte
+	if provider == ProviderAnthropic {
+		evType, okT := json.GetString(data, "type")
+		if !okT {
+			return 0, false
+		}
+		if strings.EqualStr(evType, "content_block_start") {
+			if cb, ok := json.GetRaw(data, "content_block"); ok {
+				if cbt, ok2 := json.GetString(cb, "type"); ok2 && strings.EqualStr(cbt, "tool_use") {
+					if turn.ToolCount < MaxToolCalls {
+						idx := turn.ToolCount
+						turn.Tools[idx].IDLen = 0
+						turn.Tools[idx].NameLen = 0
+						turn.Tools[idx].ArgsLen = 0
+						if idRaw, ok3 := json.GetString(cb, "id"); ok3 {
+							n := json.UnescapeInto(unesc[:], idRaw)
+							turn.Tools[idx].IDLen = copyInto(turn.Tools[idx].ID[:], unesc[:n])
+						}
+						if nmRaw, ok4 := json.GetString(cb, "name"); ok4 {
+							n := json.UnescapeInto(unesc[:], nmRaw)
+							turn.Tools[idx].NameLen = copyInto(turn.Tools[idx].Name[:], unesc[:n])
+						}
+						turn.ToolCount++
+					}
+				}
+			}
+			return 0, false
+		}
+		if strings.EqualStr(evType, "content_block_delta") {
+			if delta, ok := json.GetRaw(data, "delta"); ok {
+				if dt, ok2 := json.GetString(delta, "type"); ok2 {
+					if strings.EqualStr(dt, "text_delta") {
+						if txtRaw, ok3 := json.GetString(delta, "text"); ok3 {
+							n := json.UnescapeInto(unesc[:], txtRaw)
+							turn.AppendText(unesc[:n])
+							dn := copyInto(deltaOut, unesc[:n])
+							return dn, false
+						}
+					} else if strings.EqualStr(dt, "input_json_delta") && turn.ToolCount > 0 {
+						if pjRaw, ok4 := json.GetString(delta, "partial_json"); ok4 {
+							n := json.UnescapeInto(unesc[:], pjRaw)
+							tc := &turn.Tools[turn.ToolCount-1]
+							rem := len(tc.Args) - tc.ArgsLen
+							cp := n
+							if cp > rem {
+								cp = rem
+							}
+							for i := usize(0); i < cp; i++ {
+								tc.Args[tc.ArgsLen+i] = unesc[i]
+							}
+							tc.ArgsLen += cp
+						}
+					}
+				}
+			}
+			return 0, false
+		}
+		if strings.EqualStr(evType, "message_stop") {
+			return 0, true
+		}
+		return 0, false
+	}
+
+	// OpenAI / Ollama OpenAI-compatible SSE chunk: {"choices":[{"delta":{"content":"...","tool_calls":[...]}}]}
+	if choicesArr, ok := json.GetRaw(data, "choices"); ok {
+		if choiceObj, okC := firstObject(choicesArr); okC {
+			if delta, ok2 := json.GetRaw(choiceObj, "delta"); ok2 {
+				if cRaw, ok3 := json.GetString(delta, "content"); ok3 {
+					n := json.UnescapeInto(unesc[:], cRaw)
+					turn.AppendText(unesc[:n])
+					dn := copyInto(deltaOut, unesc[:n])
+					return dn, false
+				}
+				if tcsArr, ok4 := json.GetRaw(delta, "tool_calls"); ok4 {
+					if tcs, okT := firstObject(tcsArr); okT {
+						if idRaw, hasID := json.GetString(tcs, "id"); hasID && len(idRaw) > 0 && turn.ToolCount < MaxToolCalls {
+							idx := turn.ToolCount
+							turn.Tools[idx].IDLen = 0
+							turn.Tools[idx].NameLen = 0
+							turn.Tools[idx].ArgsLen = 0
+							n := json.UnescapeInto(unesc[:], idRaw)
+							turn.Tools[idx].IDLen = copyInto(turn.Tools[idx].ID[:], unesc[:n])
+							turn.ToolCount++
+						}
+						if fnObj, ok5 := json.GetRaw(tcs, "function"); ok5 && turn.ToolCount > 0 {
+							tc := &turn.Tools[turn.ToolCount-1]
+							if nmRaw, ok6 := json.GetString(fnObj, "name"); ok6 && len(nmRaw) > 0 {
+								n := json.UnescapeInto(unesc[:], nmRaw)
+								tc.NameLen = copyInto(tc.Name[:], unesc[:n])
+							}
+							if argRaw, ok7 := json.GetString(fnObj, "arguments"); ok7 && len(argRaw) > 0 {
+								n := json.UnescapeInto(unesc[:], argRaw)
+								rem := len(tc.Args) - tc.ArgsLen
+								cp := n
+								if cp > rem {
+									cp = rem
+								}
+								for i := usize(0); i < cp; i++ {
+									tc.Args[tc.ArgsLen+i] = unesc[i]
+								}
+								tc.ArgsLen += cp
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return 0, false
+}

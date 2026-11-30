@@ -1,0 +1,77 @@
+// Package session manages tree-structured Durable Execution journals for finc-pi
+// on top of `std/durable`: crash-safe WAL persistence, zero-duplicate-execution
+// replay, and Pi/Golem-style time-travel branching (`/fork <seq>`).
+//
+// Capability ceiling: ONLY `FS` (no Net, no Exec, no Env, no Div, no Unsafe).
+package session with FS
+
+import "std/durable"
+
+const (
+	MaxSteps   usize = 128
+	MaxPayBuf  usize = 131072 // 128 KiB WAL payload arena
+	MaxWALBuf  usize = 147456 // 144 KiB WAL serialization buffer
+)
+
+type Store struct {
+	Journal durable.Journal[MaxSteps, MaxPayBuf]
+	Cur     durable.Cursor[MaxSteps]
+	walBuf  [MaxWALBuf]byte
+}
+
+func (s *Store) Reset() {
+	s.Journal.Reset()
+	s.Cur.Reset()
+}
+
+func (s *Store) StartReplay(headSeq u32) {
+	s.Journal.StartReplay(&s.Cur, headSeq)
+}
+
+func (s *Store) ForkAt(ancestorSeq u32) {
+	s.Journal.ForkAt(&s.Cur, ancestorSeq)
+}
+
+func (s *Store) ReplayStepBytes(key string, dst []byte) (usize, bool) {
+	return s.Journal.NextReplayBytes(&s.Cur, durable.EntryStepBytes, key, dst)
+}
+
+func (s *Store) CommitStepBytes(key string, data const []byte) bool {
+	return s.Journal.CommitBytes(&s.Cur, durable.EntryStepBytes, key, data)
+}
+
+func (s *Store) Save(fs FS, path string) error {
+	return s.Journal.SaveWAL(fs, path, s.walBuf[:])
+}
+
+func (s *Store) Load(fs FS, path string) (usize, error) {
+	n, err := s.Journal.LoadWAL(fs, path, s.walBuf[:])
+	if err != nil {
+		return 0, err
+	}
+	s.Journal.StartReplay(&s.Cur, s.Journal.HeadSeq)
+	return n, nil
+}
+
+// FormatTree renders the branch tree of recorded durable steps into `dst`.
+func (s const *Store) FormatTree(dst []byte) usize {
+	pos := usize(0)
+	if s.Journal.Count == 0 {
+		return formatTo(dst, "(empty durable journal — 0 committed steps)\n")
+	}
+	pos += formatTo(dst[pos:], "Durable WAL tree (%d entries, active head=#%d, replay_hits=%d, live=%d):\n",
+		u64(s.Journal.Count), u64(s.Cur.CurrentSeq), s.Cur.ReplayHits, s.Cur.LiveExecs)
+	for i := usize(0); i < s.Journal.Count; i++ {
+		if pos+96 > len(dst) {
+			break
+		}
+		e := s.Journal.Entries[i]
+		marker := "  "
+		if e.Seq == s.Cur.CurrentSeq {
+			marker = "* "
+		}
+		pos += formatTo(dst[pos:], "  %s#%d (parent=#%d) kind=%d payload=%dB\n",
+			marker, u64(e.Seq), u64(e.ParentSeq), u64(e.Kind), u64(e.PayLen))
+	}
+	return pos
+}
