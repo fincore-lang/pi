@@ -10,7 +10,7 @@ import (
 	"std/json"
 	"std/strings"
 	"std/crypto/tls"
-	"github.com/fincore-lang/finc-pi/protocol"
+	"github.com/fincore-lang/pi/protocol"
 )
 
 // StreamSink is an algebraic effect for zero-indirect-call token streaming.
