@@ -10,7 +10,7 @@ package extensions pure
 
 import (
 	"std/strings"
-	"github.com/rosenk/finc-pi/protocol"
+	"github.com/fincore-lang/finc-pi/protocol"
 )
 
 const (

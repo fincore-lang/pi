@@ -11,7 +11,7 @@ package tools with FS, Exec, Div
 import (
 	"std/json"
 	"std/strings"
-	"github.com/rosenk/finc-pi/extensions"
+	"github.com/fincore-lang/finc-pi/extensions"
 )
 
 const MaxToolBuf usize = 65536

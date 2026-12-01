@@ -2,7 +2,7 @@ package extensions
 
 import (
 	"std/testing"
-	"github.com/rosenk/finc-pi/protocol"
+	"github.com/fincore-lang/finc-pi/protocol"
 )
 
 func TestPureExtensions(t *testing.T) {

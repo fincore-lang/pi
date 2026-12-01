@@ -1,3 +1,3 @@
-module github.com/rosenk/finc-pi
+module github.com/fincore-lang/finc-pi
 
-finc 0.12
+finc 0.13.0

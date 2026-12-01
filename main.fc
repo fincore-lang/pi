@@ -7,12 +7,12 @@ package main with Stdio, Env, FS, Exec, Net, Syscall, Div, Unsafe
 
 import (
 	"std/strings"
-	"github.com/rosenk/finc-pi/protocol"
-	"github.com/rosenk/finc-pi/extensions"
-	"github.com/rosenk/finc-pi/session"
-	"github.com/rosenk/finc-pi/tools"
-	"github.com/rosenk/finc-pi/llm"
-	"github.com/rosenk/finc-pi/tui"
+	"github.com/fincore-lang/finc-pi/protocol"
+	"github.com/fincore-lang/finc-pi/extensions"
+	"github.com/fincore-lang/finc-pi/session"
+	"github.com/fincore-lang/finc-pi/tools"
+	"github.com/fincore-lang/finc-pi/llm"
+	"github.com/fincore-lang/finc-pi/tui"
 )
 
 var (
