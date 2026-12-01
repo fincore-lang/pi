@@ -1,8 +1,8 @@
 // Package llm implements the pure-FinCore HTTPS TLS 1.3 + HTTP/1.1 SSE streaming
 // transport for Anthropic, OpenAI, and local Ollama — ZERO libc, ZERO OpenSSL, ZERO GC.
 //
-// Capability ceiling: `Net, Syscall, Div, Unsafe` ONLY — cannot read files (`FS`),
-// cannot execute shells (`Exec`), and cannot read arbitrary environment variables (`Env`).
+// Capability ceiling: `Net, Syscall, Div, Unsafe, StreamSink` ONLY — cannot read files (`FS`),
+// cannot execute shells (`Exec`), cannot read `Env`, and holds ZERO `Globals`.
 package llm with Net, Syscall, Div, Unsafe, StreamSink
 
 import (
@@ -18,14 +18,15 @@ effect StreamSink {
 	emitDelta(chunk const []byte)
 }
 
-var (
+// Client owns TLS and HTTP/SSE scratch buffers (zero heap, zero globals, reentrant).
+type Client struct {
 	tlsSess  tls.Session
 	reqJson  json.Builder[65536]
 	httpHdr  [2048]byte
 	rxChunk  [4096]byte
 	lineBuf  [16384]byte
 	deltaBuf [4096]byte
-)
+}
 
 type Config struct {
 	Provider  u8
@@ -55,13 +56,13 @@ func parseHexUsize(s const []byte) usize {
 // StreamTurn sends `conv` to the configured provider over pure-FinCore TLS 1.3
 // (or plain HTTP for local Ollama), parses SSE events in real time, emits each
 // streamed text token via `effect StreamSink`, and populates `turn`.
-func StreamTurn(net Net, sys Syscall, cfg Config, conv const *protocol.Conversation, turn *protocol.TurnResult) error with Div, Unsafe, StreamSink {
+func (c *Client) StreamTurn(net Net, sys Syscall, cfg Config, conv const *protocol.Conversation, turn *protocol.TurnResult) error with Div, Unsafe, StreamSink {
 	turn.Reset()
-	bodyLen := protocol.BuildRequestJSON(&reqJson, cfg.Provider, cfg.Model, conv, 4096)
-	if bodyLen == 0 || reqJson.Overflowed() {
+	bodyLen := protocol.BuildRequestJSON(&c.reqJson, cfg.Provider, cfg.Model, conv, 4096)
+	if bodyLen == 0 || c.reqJson.Overflowed() {
 		return ErrIO
 	}
-	body := reqJson.Bytes()
+	body := c.reqJson.Bytes()
 
 	useTLS := cfg.Provider != protocol.ProviderOllama
 	host := "api.anthropic.com"
@@ -103,30 +104,30 @@ func StreamTurn(net Net, sys Syscall, cfg Config, conv const *protocol.Conversat
 		if rerr != 0 || rn < 96 {
 			return ErrIO
 		}
-		tlsSess.Handshake(&conn, host, entropy[:])?
+		c.tlsSess.Handshake(&conn, host, entropy[:])?
 	}
 
 	// Format HTTP/1.1 request headers
 	var hp usize = 0
 	if cfg.Provider == protocol.ProviderAnthropic {
-		hp = formatTo(httpHdr[:],
+		hp = formatTo(c.httpHdr[:],
 			"POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nx-api-key: %s\r\nanthropic-version: 2023-06-01\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
 			path, host, cfg.APIKey, u64(len(body)))
 	} else if cfg.Provider == protocol.ProviderOpenAI {
-		hp = formatTo(httpHdr[:],
+		hp = formatTo(c.httpHdr[:],
 			"POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
 			path, host, cfg.APIKey, u64(len(body)))
 	} else {
-		hp = formatTo(httpHdr[:],
+		hp = formatTo(c.httpHdr[:],
 			"POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
 			path, host, u64(len(body)))
 	}
 
 	if useTLS {
-		tlsSess.Write(&conn, httpHdr[:hp])?
-		tlsSess.Write(&conn, body)?
+		c.tlsSess.Write(&conn, c.httpHdr[:hp])?
+		c.tlsSess.Write(&conn, body)?
 	} else {
-		for rem := httpHdr[:hp]; len(rem) > 0; {
+		for rem := c.httpHdr[:hp]; len(rem) > 0; {
 			w := conn.Write(rem)?
 			if w == 0 {
 				return ErrZeroWrite
@@ -154,9 +155,9 @@ func StreamTurn(net Net, sys Syscall, cfg Config, conv const *protocol.Conversat
 		var n usize = 0
 		var rerr error = nil
 		if useTLS {
-			n, rerr = tlsSess.Read(&conn, rxChunk[:])
+			n, rerr = c.tlsSess.Read(&conn, c.rxChunk[:])
 		} else {
-			n, rerr = conn.Read(rxChunk[:])
+			n, rerr = conn.Read(c.rxChunk[:])
 		}
 		if n == 0 {
 			if rerr != nil {
@@ -165,18 +166,18 @@ func StreamTurn(net Net, sys Syscall, cfg Config, conv const *protocol.Conversat
 			break
 		}
 		for i := usize(0); i < n && !done; i++ {
-			b := rxChunk[i]
+			b := c.rxChunk[i]
 			if b == '\r' {
 				continue
 			}
 			if b != '\n' {
-				if lineLen < len(lineBuf) {
-					lineBuf[lineLen] = b
+				if lineLen < len(c.lineBuf) {
+					c.lineBuf[lineLen] = b
 					lineLen++
 				}
 				continue
 			}
-			line := lineBuf[:lineLen]
+			line := c.lineBuf[:lineLen]
 			lineLen = 0
 			if inHeaders {
 				if len(line) == 0 {
@@ -212,9 +213,9 @@ func StreamTurn(net Net, sys Syscall, cfg Config, conv const *protocol.Conversat
 				if p < len(line) && line[p] == ' ' {
 					p++
 				}
-				dn, isStop := protocol.ParseSSEData(cfg.Provider, line[p:], turn, deltaBuf[:])
+				dn, isStop := protocol.ParseSSEData(cfg.Provider, line[p:], turn, c.deltaBuf[:])
 				if dn > 0 {
-					emitDelta(deltaBuf[:dn])
+					emitDelta(c.deltaBuf[:dn])
 				}
 				if isStop {
 					done = true
@@ -227,7 +228,7 @@ func StreamTurn(net Net, sys Syscall, cfg Config, conv const *protocol.Conversat
 	}
 
 	if useTLS {
-		_ = tlsSess.CloseNotify(&conn)
+		_ = c.tlsSess.CloseNotify(&conn)
 	}
 	return nil
 }

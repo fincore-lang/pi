@@ -4,8 +4,8 @@
 //   - edit(path, old, new)
 //   - bash(command)
 //
-// Capability ceiling: `FS, Exec, Div` ONLY — strictly isolated from `Net` and `Env`
-// by FinCore's compiler (`E5004`). Tool code cannot read API keys or exfiltrate data.
+// Capability ceiling: `FS, Exec, Div` ONLY — strictly isolated from `Net`, `Env`,
+// and `Globals` by FinCore's compiler (`E5004`). Tool code cannot read API keys or exfiltrate data.
 package tools with FS, Exec, Div
 
 import (
@@ -16,14 +16,14 @@ import (
 
 const MaxToolBuf usize = 65536
 
-// Scratch buffers owned by the tools package (zero heap, bounded stack!).
-var (
-	toolReadBuf [MaxToolBuf]byte
-	toolOutBuf  [MaxToolBuf]byte
-	toolArgA    [512]byte
-	toolArgB    [MaxToolBuf]byte
-	toolArgC    [MaxToolBuf]byte
-)
+// Runner owns all scratch buffers for executing tool calls (zero heap, zero globals, reentrant).
+type Runner struct {
+	readBuf [MaxToolBuf]byte
+	outBuf  [MaxToolBuf]byte
+	argA    [512]byte
+	argB    [MaxToolBuf]byte
+	argC    [MaxToolBuf]byte
+}
 
 func copyBytes(dst []byte, src const []byte) usize {
 	n := len(src)
@@ -37,12 +37,12 @@ func copyBytes(dst []byte, src const []byte) usize {
 }
 
 // RunRead reads a file into `out` (truncated cleanly at len(out)).
-func RunRead(fs FS, path string, out []byte) usize {
-	n, err := fs.ReadFileInto(path, toolReadBuf[:])
+func (r *Runner) RunRead(fs FS, path string, out []byte) usize {
+	n, err := fs.ReadFileInto(path, r.readBuf[:])
 	if err != nil {
 		return formatTo(out, "error: failed to read %s", path)
 	}
-	return copyBytes(out, toolReadBuf[:n])
+	return copyBytes(out, r.readBuf[:n])
 }
 
 // RunWrite writes `content` to `path`.
@@ -54,15 +54,15 @@ func RunWrite(fs FS, path string, content const []byte, out []byte) usize {
 }
 
 // RunEdit replaces the first exact occurrence of `oldStr` with `newStr` in `path`.
-func RunEdit(fs FS, path string, oldStr const []byte, newStr const []byte, out []byte) usize {
+func (r *Runner) RunEdit(fs FS, path string, oldStr const []byte, newStr const []byte, out []byte) usize {
 	if len(oldStr) == 0 {
 		return formatTo(out, "error: edit 'old' target cannot be empty")
 	}
-	n, err := fs.ReadFileInto(path, toolReadBuf[:])
+	n, err := fs.ReadFileInto(path, r.readBuf[:])
 	if err != nil {
 		return formatTo(out, "error: failed to read %s", path)
 	}
-	src := toolReadBuf[:n]
+	src := r.readBuf[:n]
 	pos, found := strings.Index(src, oldStr)
 	if !found {
 		return formatTo(out, "error: target text not found in %s", path)
@@ -73,18 +73,18 @@ func RunEdit(fs FS, path string, oldStr const []byte, newStr const []byte, out [
 	}
 	p := usize(0)
 	for i := usize(0); i < pos; i++ {
-		toolOutBuf[p] = src[i]
+		r.outBuf[p] = src[i]
 		p++
 	}
 	for i := usize(0); i < len(newStr); i++ {
-		toolOutBuf[p] = newStr[i]
+		r.outBuf[p] = newStr[i]
 		p++
 	}
 	for i := pos + len(oldStr); i < n; i++ {
-		toolOutBuf[p] = src[i]
+		r.outBuf[p] = src[i]
 		p++
 	}
-	if werr := fs.WriteFile(path, toolOutBuf[:p]); werr != nil {
+	if werr := fs.WriteFile(path, r.outBuf[:p]); werr != nil {
 		return formatTo(out, "error: failed to write edited %s", path)
 	}
 	return formatTo(out, "edited %s (%d -> %d bytes)", path, u64(n), u64(p))
@@ -93,7 +93,7 @@ func RunEdit(fs FS, path string, oldStr const []byte, newStr const []byte, out [
 // RunBash executes `cmd` via `/bin/sh -c` with an EMPTY environment (so API keys
 // held by main/env are NEVER leaked into tool subprocesses!), guarded by the
 // pure `extensions.GuardBashCommand` policy.
-func RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
+func (r *Runner) RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
 	ok, reason := extensions.GuardBashCommand(cmd)
 	if !ok {
 		return formatTo(out, "blocked: %s", reason)
@@ -104,7 +104,7 @@ func RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
 	args[0] = "-c"
 	args[1] = bytesToStr(wrapped[:wn])
 	var emptyEnv [0]string
-	st, n, err := ex.Run("/bin/sh", args[:], emptyEnv[:], "", toolOutBuf[:])
+	st, n, err := ex.Run("/bin/sh", args[:], emptyEnv[:], "", r.outBuf[:])
 	if err != nil {
 		return formatTo(out, "error: exec failed")
 	}
@@ -115,18 +115,18 @@ func RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
 		cp = rem
 	}
 	for i := usize(0); i < cp; i++ {
-		out[p+i] = toolOutBuf[i]
+		out[p+i] = r.outBuf[i]
 	}
 	return p + cp
 }
 
 // Dispatch executes one tool call (`read`/`write`/`edit`/`bash`) from JSON `argsJSON`
 // and writes the tool result text into `out`.
-func Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []byte, out []byte) usize with Div {
+func (r *Runner) Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []byte, out []byte) usize with Div {
 	if strings.EqualStr(name, "read") {
 		if rawP, ok := json.GetString(argsJSON, "path"); ok {
-			pl := json.UnescapeInto(toolArgA[:], rawP)
-			return RunRead(fs, bytesToStr(toolArgA[:pl]), out)
+			pl := json.UnescapeInto(r.argA[:], rawP)
+			return r.RunRead(fs, bytesToStr(r.argA[:pl]), out)
 		}
 		return formatTo(out, "error: read requires 'path'")
 	}
@@ -134,9 +134,9 @@ func Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []byte, out []by
 		rawP, okP := json.GetString(argsJSON, "path")
 		rawC, okC := json.GetString(argsJSON, "content")
 		if okP && okC {
-			pl := json.UnescapeInto(toolArgA[:], rawP)
-			cl := json.UnescapeInto(toolArgB[:], rawC)
-			return RunWrite(fs, bytesToStr(toolArgA[:pl]), toolArgB[:cl], out)
+			pl := json.UnescapeInto(r.argA[:], rawP)
+			cl := json.UnescapeInto(r.argB[:], rawC)
+			return RunWrite(fs, bytesToStr(r.argA[:pl]), r.argB[:cl], out)
 		}
 		return formatTo(out, "error: write requires 'path' and 'content'")
 	}
@@ -145,17 +145,17 @@ func Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []byte, out []by
 		rawO, okO := json.GetString(argsJSON, "old")
 		rawN, okN := json.GetString(argsJSON, "new")
 		if okP && okO && okN {
-			pl := json.UnescapeInto(toolArgA[:], rawP)
-			ol := json.UnescapeInto(toolArgB[:], rawO)
-			nl := json.UnescapeInto(toolArgC[:], rawN)
-			return RunEdit(fs, bytesToStr(toolArgA[:pl]), toolArgB[:ol], toolArgC[:nl], out)
+			pl := json.UnescapeInto(r.argA[:], rawP)
+			ol := json.UnescapeInto(r.argB[:], rawO)
+			nl := json.UnescapeInto(r.argC[:], rawN)
+			return r.RunEdit(fs, bytesToStr(r.argA[:pl]), r.argB[:ol], r.argC[:nl], out)
 		}
 		return formatTo(out, "error: edit requires 'path', 'old', and 'new'")
 	}
 	if strings.EqualStr(name, "bash") {
 		if rawCmd, ok := json.GetString(argsJSON, "command"); ok {
-			cl := json.UnescapeInto(toolArgB[:], rawCmd)
-			return RunBash(ex, toolArgB[:cl], out)
+			cl := json.UnescapeInto(r.argB[:], rawCmd)
+			return r.RunBash(ex, r.argB[:cl], out)
 		}
 		return formatTo(out, "error: bash requires 'command'")
 	}
