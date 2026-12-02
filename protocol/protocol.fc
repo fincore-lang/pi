@@ -12,6 +12,20 @@ import (
 	"std/strings"
 )
 
+type ProviderKind enum u8 {
+	Anthropic = 0
+	OpenAI    = 1
+	Ollama    = 2
+}
+
+type RoleKind enum u8 {
+	None       = 0
+	User       = 1
+	Assistant  = 2
+	ToolCall   = 3
+	ToolResult = 4
+}
+
 const (
 	ProviderAnthropic u8 = 0
 	ProviderOpenAI    u8 = 1
@@ -59,8 +73,8 @@ func (c *Conversation) allocBytes(b const []byte) (u32, u32, bool) {
 		return 0, 0, false
 	}
 	off := c.TextUsed
-	for i := usize(0); i < len(b); i++ {
-		c.Text[off+i] = b[i]
+	for i, ch := range b {
+		c.Text[off+i] = ch
 	}
 	c.TextUsed += len(b)
 	return u32(off), u32(len(b)), true
@@ -165,36 +179,32 @@ func copyInto(dst []byte, src const []byte) usize {
 
 // ProviderName returns the canonical lowercase name of a provider ID.
 func ProviderName(p u8) string {
-	if p == ProviderAnthropic {
-		return "anthropic"
+	return match ProviderKind(p) {
+		ProviderKind.Anthropic -> "anthropic"
+		ProviderKind.OpenAI    -> "openai"
+		ProviderKind.Ollama    -> "ollama"
 	}
-	if p == ProviderOpenAI {
-		return "openai"
-	}
-	return "ollama"
 }
 
 func ParseProvider(s const []byte) (u8, bool) {
 	if strings.EqualStr(s, "anthropic") || strings.EqualStr(s, "claude") {
-		return ProviderAnthropic, true
+		return u8(ProviderKind.Anthropic), true
 	}
 	if strings.EqualStr(s, "openai") || strings.EqualStr(s, "gpt") {
-		return ProviderOpenAI, true
+		return u8(ProviderKind.OpenAI), true
 	}
 	if strings.EqualStr(s, "ollama") || strings.EqualStr(s, "local") {
-		return ProviderOllama, true
+		return u8(ProviderKind.Ollama), true
 	}
-	return ProviderAnthropic, false
+	return u8(ProviderKind.Anthropic), false
 }
 
 func DefaultModel(p u8) string {
-	if p == ProviderAnthropic {
-		return "claude-sonnet-4-20250514"
+	return match ProviderKind(p) {
+		ProviderKind.Anthropic -> "claude-sonnet-4-20250514"
+		ProviderKind.OpenAI    -> "gpt-4o"
+		ProviderKind.Ollama    -> "qwen2.5-coder:7b"
 	}
-	if p == ProviderOpenAI {
-		return "gpt-4o"
-	}
-	return "qwen2.5-coder:7b"
 }
 
 // ---------------------------------------------------------------------------

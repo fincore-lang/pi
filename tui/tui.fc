@@ -28,15 +28,16 @@ func PrintBanner(io Stdio, provider string, model string, walPath string) {
 }
 
 func PrintHelp(io Stdio) {
-	msg := "\x1b[36mSlash commands (pure extensions):\x1b[0m\n" +
-		"  /help              Show this help\n" +
-		"  /status            Show provider, model, conversation & WAL stats\n" +
-		"  /tree              Show durable WAL branch tree\n" +
-		"  /fork <seq>        Time-travel fork session at entry #<seq>\n" +
-		"  /compact           Compact conversation history via pure ContextCompactor\n" +
-		"  /model <name>      Switch active model mid-session\n" +
-		"  /provider <name>   Switch provider (anthropic | openai | ollama)\n" +
-		"  /quit              Exit cleanly\n"
+	const helpBody = `  /help              Show this help
+  /status            Show provider, model, conversation & WAL stats
+  /tree              Show durable WAL branch tree
+  /fork <seq>        Time-travel fork session at entry #<seq>
+  /compact           Compact conversation history via pure ContextCompactor
+  /model <name>      Switch active model mid-session
+  /provider <name>   Switch provider (anthropic | openai | ollama)
+  /quit              Exit cleanly
+`
+	msg := "\x1b[36mSlash commands (pure extensions):\x1b[0m\n" + helpBody
 	_ = io.WriteStdout(strView(msg))
 }
 

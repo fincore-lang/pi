@@ -13,20 +13,32 @@ import (
 	"github.com/fincore-lang/pi/protocol"
 )
 
+type CmdKind enum u8 {
+	None     = 0
+	Help     = 1
+	Quit     = 2
+	Status   = 3
+	Tree     = 4
+	Fork     = 5
+	Compact  = 6
+	Model    = 7
+	Provider = 8
+}
+
 const (
-	CmdNone     u8 = 0
-	CmdHelp     u8 = 1
-	CmdQuit     u8 = 2
-	CmdStatus   u8 = 3
-	CmdTree     u8 = 4
-	CmdFork     u8 = 5
-	CmdCompact  u8 = 6
-	CmdModel    u8 = 7
-	CmdProvider u8 = 8
+	CmdNone     = CmdKind.None
+	CmdHelp     = CmdKind.Help
+	CmdQuit     = CmdKind.Quit
+	CmdStatus   = CmdKind.Status
+	CmdTree     = CmdKind.Tree
+	CmdFork     = CmdKind.Fork
+	CmdCompact  = CmdKind.Compact
+	CmdModel    = CmdKind.Model
+	CmdProvider = CmdKind.Provider
 )
 
 type SlashCmd struct {
-	Kind   u8
+	Kind   CmdKind
 	ArgOff usize
 	ArgLen usize
 }
@@ -51,7 +63,7 @@ func ParseSlashCommand(line const []byte) SlashCmd {
 		}
 	}
 	argEnd := len(line)
-	for step := usize(0); step < len(line); step++ {
+	for range len(line) {
 		if argEnd <= argStart || (line[argEnd-1] != ' ' && line[argEnd-1] != '\t' && line[argEnd-1] != '\r' && line[argEnd-1] != '\n') {
 			break
 		}
