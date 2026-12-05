@@ -53,7 +53,7 @@ func PrintToolBanner(io Stdio, name const []byte, args const []byte) {
 	if show > 120 {
 		show = 120
 	}
-	n := formatTo(buf[:], "\n%s[tool:%s]%s %s\n", AnsiAmber, bytesToStr(name), AnsiReset, bytesToStr(args[:show]))
+	n := formatTo(buf[:], "\n%s[tool:%s]%s %s\n", AnsiAmber, string(name), AnsiReset, string(args[:show]))
 	_ = io.WriteStdout(buf[:n])
 }
 
@@ -67,7 +67,7 @@ func PrintToolResult(io Stdio, res const []byte, replayed bool) {
 	if replayed {
 		tag = "WAL replay"
 	}
-	n := formatTo(buf[:], "%s  └─ (%s, %d B): %s%s\n", AnsiDim, tag, u64(len(res)), bytesToStr(res[:show]), AnsiReset)
+	n := formatTo(buf[:], "%s  └─ (%s, %d B): %s%s\n", AnsiDim, tag, u64(len(res)), string(res[:show]), AnsiReset)
 	_ = io.WriteStdout(buf[:n])
 }
 

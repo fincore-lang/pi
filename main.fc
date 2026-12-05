@@ -105,15 +105,15 @@ func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg
 			tui.PrintToolBanner(io, tname, targs)
 
 			var keyBuf [96]byte
-			kn := formatTo(keyBuf[:], "tool:%s:%s", bytesToStr(tname), bytesToStr(tid))
+			kn := formatTo(keyBuf[:], "tool:%s:%s", string(tname), string(tid))
 			var rlen usize = 0
 			replayed := false
-			if rn, ok := a.sessStore.ReplayStepBytes(bytesToStr(keyBuf[:kn]), a.toolResBuf[:]); ok {
+			if rn, ok := a.sessStore.ReplayStepBytes(string(keyBuf[:kn]), a.toolResBuf[:]); ok {
 				rlen = rn
 				replayed = true
 			} else {
 				rlen = a.runner.Dispatch(fs, ex, tname, targs, a.toolResBuf[:])
-				_ = a.sessStore.CommitStepBytes(bytesToStr(keyBuf[:kn]), a.toolResBuf[:rlen])
+				_ = a.sessStore.CommitStepBytes(string(keyBuf[:kn]), a.toolResBuf[:rlen])
 				_ = a.sessStore.Save(fs, walPath)
 			}
 			tui.PrintToolResult(io, a.toolResBuf[:rlen], replayed)
@@ -240,7 +240,7 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 
 	app.conv.Reset()
 	app.sessStore.Reset()
-	walPath := bytesToStr(app.walPathBuf[:walLen])
+	walPath := string(app.walPathBuf[:walLen])
 	if rec, err := app.sessStore.Load(fs, walPath); err == nil && rec > 0 {
 		if forkSeq > 0 {
 			app.sessStore.ForkAt(forkSeq)
@@ -250,8 +250,8 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 	apiKeyLen := app.loadAPIKey(env, provider)
 	cfg := llm.Config{
 		Provider:  provider,
-		Model:     bytesToStr(app.modelBuf[:modelLen]),
-		APIKey:    bytesToStr(app.apiKeyBuf[:apiKeyLen]),
+		Model:     string(app.modelBuf[:modelLen]),
+		APIKey:    string(app.apiKeyBuf[:apiKeyLen]),
 		DNSServer: "1.1.1.1:53",
 		OllamaIP:  "127.0.0.1:11434",
 	}
@@ -310,7 +310,7 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 		}
 		if sc.Kind == extensions.CmdModel && sc.ArgLen > 0 {
 			modelLen = copyToBuf(app.modelBuf[:], line[sc.ArgOff:sc.ArgOff+sc.ArgLen])
-			cfg.Model = bytesToStr(app.modelBuf[:modelLen])
+			cfg.Model = string(app.modelBuf[:modelLen])
 			var mb [128]byte
 			mn := formatTo(mb[:], "switched model -> %s\n", cfg.Model)
 			_ = io.WriteStdout(mb[:mn])
@@ -320,9 +320,9 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 			if p, ok := protocol.ParseProvider(line[sc.ArgOff : sc.ArgOff+sc.ArgLen]); ok {
 				cfg.Provider = p
 				modelLen = copyToBuf(app.modelBuf[:], strView(protocol.DefaultModel(p)))
-				cfg.Model = bytesToStr(app.modelBuf[:modelLen])
+				cfg.Model = string(app.modelBuf[:modelLen])
 				apiKeyLen = app.loadAPIKey(env, p)
-				cfg.APIKey = bytesToStr(app.apiKeyBuf[:apiKeyLen])
+				cfg.APIKey = string(app.apiKeyBuf[:apiKeyLen])
 				var pb [160]byte
 				pn := formatTo(pb[:], "switched provider -> %s (model=%s)\n", protocol.ProviderName(p), cfg.Model)
 				_ = io.WriteStdout(pb[:pn])

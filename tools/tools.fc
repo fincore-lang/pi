@@ -99,10 +99,10 @@ func (r *Runner) RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
 		return formatTo(out, "blocked: %s", reason)
 	}
 	var wrapped [4096]byte
-	wn := formatTo(wrapped[:], "unset ANTHROPIC_API_KEY OPENAI_API_KEY; ( %s ) 1>&2", bytesToStr(cmd))
+	wn := formatTo(wrapped[:], "unset ANTHROPIC_API_KEY OPENAI_API_KEY; ( %s ) 1>&2", string(cmd))
 	var args [2]string
 	args[0] = "-c"
-	args[1] = bytesToStr(wrapped[:wn])
+	args[1] = string(wrapped[:wn])
 	var emptyEnv [0]string
 	st, n, err := ex.Run("/bin/sh", args[:], emptyEnv[:], "", r.outBuf[:])
 	if err != nil {
@@ -126,7 +126,7 @@ func (r *Runner) Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []by
 	if strings.EqualStr(name, "read") {
 		if rawP, ok := json.GetString(argsJSON, "path"); ok {
 			pl := json.UnescapeInto(r.argA[:], rawP)
-			return r.RunRead(fs, bytesToStr(r.argA[:pl]), out)
+			return r.RunRead(fs, string(r.argA[:pl]), out)
 		}
 		return formatTo(out, "error: read requires 'path'")
 	}
@@ -136,7 +136,7 @@ func (r *Runner) Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []by
 		if okP && okC {
 			pl := json.UnescapeInto(r.argA[:], rawP)
 			cl := json.UnescapeInto(r.argB[:], rawC)
-			return RunWrite(fs, bytesToStr(r.argA[:pl]), r.argB[:cl], out)
+			return RunWrite(fs, string(r.argA[:pl]), r.argB[:cl], out)
 		}
 		return formatTo(out, "error: write requires 'path' and 'content'")
 	}
@@ -148,7 +148,7 @@ func (r *Runner) Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []by
 			pl := json.UnescapeInto(r.argA[:], rawP)
 			ol := json.UnescapeInto(r.argB[:], rawO)
 			nl := json.UnescapeInto(r.argC[:], rawN)
-			return r.RunEdit(fs, bytesToStr(r.argA[:pl]), r.argB[:ol], r.argC[:nl], out)
+			return r.RunEdit(fs, string(r.argA[:pl]), r.argB[:ol], r.argC[:nl], out)
 		}
 		return formatTo(out, "error: edit requires 'path', 'old', and 'new'")
 	}
@@ -159,5 +159,5 @@ func (r *Runner) Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []by
 		}
 		return formatTo(out, "error: bash requires 'command'")
 	}
-	return formatTo(out, "error: unknown tool '%s'", bytesToStr(name))
+	return formatTo(out, "error: unknown tool '%s'", string(name))
 }

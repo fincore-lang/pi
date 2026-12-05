@@ -94,7 +94,7 @@ func (c *Client) StreamTurn(net Net, sys Syscall, cfg Config, conv const *protoc
 		}
 	}
 
-	conn := net.DialTCP(bytesToStr(addrBuf[:addrLen]))?
+	conn := net.DialTCP(string(addrBuf[:addrLen]))?
 	defer conn.Close()
 
 	if useTLS {
