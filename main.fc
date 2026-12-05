@@ -54,11 +54,11 @@ func copyToBuf(dst []byte, src const []byte) usize {
 func (a *App) loadAPIKey(env Env, provider u8) usize {
 	if provider == protocol.ProviderAnthropic {
 		if v, ok := env.GetEnv("ANTHROPIC_API_KEY"); ok {
-			return copyToBuf(a.apiKeyBuf[:], strView(v))
+			return copyToBuf(a.apiKeyBuf[:], const []byte(v))
 		}
 	} else if provider == protocol.ProviderOpenAI {
 		if v, ok := env.GetEnv("OPENAI_API_KEY"); ok {
-			return copyToBuf(a.apiKeyBuf[:], strView(v))
+			return copyToBuf(a.apiKeyBuf[:], const []byte(v))
 		}
 	}
 	return 0
@@ -68,7 +68,7 @@ func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg
 	if a.conv.Count+4 >= protocol.MaxMessages {
 		_ = extensions.CompactConversation(&a.conv, 12)
 	}
-	_ = a.conv.Append(protocol.RoleUser, prompt, strView(""), strView(""))
+	_ = a.conv.Append(protocol.RoleUser, prompt, const []byte(""), const []byte(""))
 	_ = a.sessStore.CommitStepBytes("user_prompt", prompt)
 	_ = a.sessStore.Save(fs, walPath)
 
@@ -89,8 +89,8 @@ func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg
 			return err
 		}
 		if a.turn.TextLen > 0 {
-			_ = io.WriteStdout(strView("\n"))
-			_ = a.conv.Append(protocol.RoleAssistant, a.turn.Text[:a.turn.TextLen], strView(""), strView(""))
+			_ = io.WriteStdout(const []byte("\n"))
+			_ = a.conv.Append(protocol.RoleAssistant, a.turn.Text[:a.turn.TextLen], const []byte(""), const []byte(""))
 			_ = a.sessStore.CommitStepBytes("assistant_text", a.turn.Text[:a.turn.TextLen])
 			_ = a.sessStore.Save(fs, walPath)
 		}
@@ -131,30 +131,30 @@ func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Div {
 	a.sessStore.Reset()
 
 	// 1. Pure extensions: slash commands + dangerous bash guard + compaction
-	sc := extensions.ParseSlashCommand(strView("/fork 2"))
+	sc := extensions.ParseSlashCommand(const []byte("/fork 2"))
 	if sc.Kind != extensions.CmdFork {
 		return ErrIO
 	}
-	okSafe, _ := extensions.GuardBashCommand(strView("rm -rf /"))
+	okSafe, _ := extensions.GuardBashCommand(const []byte("rm -rf /"))
 	if okSafe {
 		return ErrIO
 	}
 
 	// 2. Tools: write -> edit -> read -> bash (with empty env!)
 	var res [1024]byte
-	_ = a.runner.Dispatch(fs, ex, strView("write"), strView("{\"path\":\"/tmp/finc_pi_selftest.txt\",\"content\":\"hello world\"}"), res[:])
-	_ = a.runner.Dispatch(fs, ex, strView("edit"), strView("{\"path\":\"/tmp/finc_pi_selftest.txt\",\"old\":\"world\",\"new\":\"fincore\"}"), res[:])
-	rn := a.runner.Dispatch(fs, ex, strView("read"), strView("{\"path\":\"/tmp/finc_pi_selftest.txt\"}"), res[:])
+	_ = a.runner.Dispatch(fs, ex, const []byte("write"), const []byte("{\"path\":\"/tmp/finc_pi_selftest.txt\",\"content\":\"hello world\"}"), res[:])
+	_ = a.runner.Dispatch(fs, ex, const []byte("edit"), const []byte("{\"path\":\"/tmp/finc_pi_selftest.txt\",\"old\":\"world\",\"new\":\"fincore\"}"), res[:])
+	rn := a.runner.Dispatch(fs, ex, const []byte("read"), const []byte("{\"path\":\"/tmp/finc_pi_selftest.txt\"}"), res[:])
 	if !strings.EqualStr(res[:rn], "hello fincore") {
 		return ErrIO
 	}
-	bn := a.runner.Dispatch(fs, ex, strView("bash"), strView("{\"command\":\"printf ok\"}"), res[:])
-	if !strings.Contains(res[:bn], strView("[exit=0]")) || !strings.Contains(res[:bn], strView("ok")) {
+	bn := a.runner.Dispatch(fs, ex, const []byte("bash"), const []byte("{\"command\":\"printf ok\"}"), res[:])
+	if !strings.Contains(res[:bn], const []byte("[exit=0]")) || !strings.Contains(res[:bn], const []byte("ok")) {
 		return ErrIO
 	}
 
 	// 3. Durable WAL save -> reset -> reload -> replay -> time-travel fork
-	_ = a.sessStore.CommitStepBytes("user_prompt", strView("refactor main"))
+	_ = a.sessStore.CommitStepBytes("user_prompt", const []byte("refactor main"))
 	_ = a.sessStore.CommitStepBytes("tool:read:1", res[:rn])
 	a.sessStore.Save(fs, "/tmp/finc_pi_selftest.wal")?
 
@@ -173,7 +173,7 @@ func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Div {
 	if !ok2 {
 		return ErrIO
 	}
-	_ = a.sessStore.CommitStepBytes("tool:bash:2", strView("alt-branch"))
+	_ = a.sessStore.CommitStepBytes("tool:bash:2", const []byte("alt-branch"))
 	if a.sessStore.Journal.Count != 3 || a.sessStore.Journal.Entries[2].ParentSeq != 1 {
 		return ErrIO
 	}
@@ -182,7 +182,7 @@ func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Div {
 	a.turn.Reset()
 	var delta [128]byte
 	dn, _ := protocol.ParseSSEData(protocol.ProviderAnthropic,
-		strView("{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}"), &a.turn, delta[:])
+		const []byte("{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}"), &a.turn, delta[:])
 	if dn != 2 || !strings.EqualStr(delta[:dn], "hi") {
 		return ErrIO
 	}
@@ -202,8 +202,8 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 		provider = protocol.ProviderOpenAI
 	}
 
-	modelLen := copyToBuf(app.modelBuf[:], strView(protocol.DefaultModel(provider)))
-	walLen := copyToBuf(app.walPathBuf[:], strView(".finc-pi.wal"))
+	modelLen := copyToBuf(app.modelBuf[:], const []byte(protocol.DefaultModel(provider)))
+	walLen := copyToBuf(app.walPathBuf[:], const []byte(".finc-pi.wal"))
 	var forkSeq u32 = 0
 	var printPrompt [2048]byte
 	printLen := usize(0)
@@ -212,24 +212,24 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 
 	argc := env.ArgsCount()
 	for i := usize(1); i < argc; i++ {
-		arg := strView(env.Arg(i))
+		arg := const []byte(env.Arg(i))
 		if strings.EqualStr(arg, "--test") || strings.EqualStr(arg, "-t") {
 			selfTest = true
-		} else if len(arg) > 11 && strings.Equal(arg[:11], strView("--provider=")) {
+		} else if len(arg) > 11 && strings.Equal(arg[:11], const []byte("--provider=")) {
 			if p, ok := protocol.ParseProvider(arg[11:]); ok {
 				provider = p
 				if !customModel {
-					modelLen = copyToBuf(app.modelBuf[:], strView(protocol.DefaultModel(provider)))
+					modelLen = copyToBuf(app.modelBuf[:], const []byte(protocol.DefaultModel(provider)))
 				}
 			}
-		} else if len(arg) > 8 && strings.Equal(arg[:8], strView("--model=")) {
+		} else if len(arg) > 8 && strings.Equal(arg[:8], const []byte("--model=")) {
 			modelLen = copyToBuf(app.modelBuf[:], arg[8:])
 			customModel = true
-		} else if len(arg) > 6 && strings.Equal(arg[:6], strView("--wal=")) {
+		} else if len(arg) > 6 && strings.Equal(arg[:6], const []byte("--wal=")) {
 			walLen = copyToBuf(app.walPathBuf[:], arg[6:])
-		} else if len(arg) > 7 && strings.Equal(arg[:7], strView("--fork=")) {
+		} else if len(arg) > 7 && strings.Equal(arg[:7], const []byte("--fork=")) {
 			forkSeq = parseU32Dec(arg[7:])
-		} else if len(arg) > 8 && strings.Equal(arg[:8], strView("--print=")) {
+		} else if len(arg) > 8 && strings.Equal(arg[:8], const []byte("--print=")) {
 			printLen = copyToBuf(printPrompt[:], arg[8:])
 		}
 	}
@@ -266,7 +266,7 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 		tui.PrintPrompt(io, app.sessStore.Cur.CurrentSeq, protocol.ProviderName(cfg.Provider))
 		n, eof := tui.ReadLine(io, app.inputBuf[:])
 		if eof && n == 0 {
-			_ = io.WriteStdout(strView("\n"))
+			_ = io.WriteStdout(const []byte("\n"))
 			return nil
 		}
 		line := app.inputBuf[:n]
@@ -319,7 +319,7 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 		if sc.Kind == extensions.CmdProvider && sc.ArgLen > 0 {
 			if p, ok := protocol.ParseProvider(line[sc.ArgOff : sc.ArgOff+sc.ArgLen]); ok {
 				cfg.Provider = p
-				modelLen = copyToBuf(app.modelBuf[:], strView(protocol.DefaultModel(p)))
+				modelLen = copyToBuf(app.modelBuf[:], const []byte(protocol.DefaultModel(p)))
 				cfg.Model = string(app.modelBuf[:modelLen])
 				apiKeyLen = app.loadAPIKey(env, p)
 				cfg.APIKey = string(app.apiKeyBuf[:apiKeyLen])
@@ -327,7 +327,7 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Di
 				pn := formatTo(pb[:], "switched provider -> %s (model=%s)\n", protocol.ProviderName(p), cfg.Model)
 				_ = io.WriteStdout(pb[:pn])
 			} else {
-				_ = io.WriteStdout(strView("unknown provider (use: anthropic | openai | ollama)\n"))
+				_ = io.WriteStdout(const []byte("unknown provider (use: anthropic | openai | ollama)\n"))
 			}
 			continue
 		}

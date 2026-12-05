@@ -95,13 +95,13 @@ func ParseSlashCommand(line const []byte) SlashCmd {
 // GuardBashCommand is a pure safety extension that blocks obviously destructive
 // shell patterns before the `tools` package ever executes `bash`.
 func GuardBashCommand(cmd const []byte) (bool, string) {
-	if strings.Contains(cmd, strView("rm -rf /")) || strings.Contains(cmd, strView("rm -rf ~")) {
+	if strings.Contains(cmd, const []byte("rm -rf /")) || strings.Contains(cmd, const []byte("rm -rf ~")) {
 		return false, "blocked by pure PromptGuard extension: destructive rm -rf"
 	}
-	if strings.Contains(cmd, strView("mkfs.")) || strings.Contains(cmd, strView("dd if=")) {
+	if strings.Contains(cmd, const []byte("mkfs.")) || strings.Contains(cmd, const []byte("dd if=")) {
 		return false, "blocked by pure PromptGuard extension: raw disk write"
 	}
-	if strings.Contains(cmd, strView(":(){ :|:& };:")) {
+	if strings.Contains(cmd, const []byte(":(){ :|:& };:")) {
 		return false, "blocked by pure PromptGuard extension: fork bomb"
 	}
 	return true, ""
@@ -116,7 +116,7 @@ func CompactConversation(conv *protocol.Conversation, keepLast usize) usize {
 	dropped := conv.Count - keepLast
 	var next protocol.Conversation
 	next.Reset()
-	_ = next.Append(protocol.RoleAssistant, strView("[context compacted by pure ContextCompactor extension]"), strView(""), strView(""))
+	_ = next.Append(protocol.RoleAssistant, const []byte("[context compacted by pure ContextCompactor extension]"), const []byte(""), const []byte(""))
 	for i := dropped; i < conv.Count; i++ {
 		_ = next.Append(conv.Msgs[i].Role, conv.MsgText(i), conv.MsgName(i), conv.MsgID(i))
 	}

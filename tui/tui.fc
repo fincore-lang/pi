@@ -38,7 +38,7 @@ func PrintHelp(io Stdio) {
   /quit              Exit cleanly
 `
 	msg := "\x1b[36mSlash commands (pure extensions):\x1b[0m\n" + helpBody
-	_ = io.WriteStdout(strView(msg))
+	_ = io.WriteStdout(const []byte(msg))
 }
 
 func PrintPrompt(io Stdio, headSeq u32, provider string) {

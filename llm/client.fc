@@ -87,7 +87,7 @@ func (c *Client) StreamTurn(net Net, sys Syscall, cfg Config, conv const *protoc
 		}
 		addrLen = tls.ResolveIPv4Port(net, dns, host, 443, addrBuf[:])?
 	} else {
-		hb := strView(host)
+		hb := const []byte(host)
 		for i := usize(0); i < len(hb) && i < len(addrBuf); i++ {
 			addrBuf[i] = hb[i]
 			addrLen++
@@ -183,7 +183,7 @@ func (c *Client) StreamTurn(net Net, sys Syscall, cfg Config, conv const *protoc
 				if len(line) == 0 {
 					inHeaders = false
 					expectChunkHdr = isChunked
-				} else if strings.Contains(line, strView("chunked")) || strings.Contains(line, strView("Chunked")) {
+				} else if strings.Contains(line, const []byte("chunked")) || strings.Contains(line, const []byte("Chunked")) {
 					isChunked = true
 				}
 				continue
@@ -208,7 +208,7 @@ func (c *Client) StreamTurn(net Net, sys Syscall, cfg Config, conv const *protoc
 				}
 			}
 			// SSE line: `data: ...`
-			if len(line) >= 6 && strings.Equal(line[:5], strView("data:")) {
+			if len(line) >= 6 && strings.Equal(line[:5], const []byte("data:")) {
 				p := usize(5)
 				if p < len(line) && line[p] == ' ' {
 					p++

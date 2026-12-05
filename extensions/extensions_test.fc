@@ -6,19 +6,19 @@ import (
 )
 
 func TestPureExtensions(t *testing.T) {
-	sc := ParseSlashCommand(strView("/fork 42"))
+	sc := ParseSlashCommand(const []byte("/fork 42"))
 	t.AssertEqUint(u64(sc.Kind), u64(CmdFork), "parsed /fork")
 	t.AssertEqUint(u64(sc.ArgLen), 2, "parsed fork arg length")
 
-	ok1, _ := GuardBashCommand(strView("ls -la"))
-	ok2, _ := GuardBashCommand(strView("rm -rf /"))
+	ok1, _ := GuardBashCommand(const []byte("ls -la"))
+	ok2, _ := GuardBashCommand(const []byte("rm -rf /"))
 	t.Assert(ok1, "safe command allowed")
 	t.Assert(!ok2, "destructive rm -rf / blocked by pure extension")
 
 	var conv protocol.Conversation
 	conv.Reset()
 	for i := usize(0); i < 10; i++ {
-		_ = conv.Append(protocol.RoleUser, strView("msg"), strView(""), strView(""))
+		_ = conv.Append(protocol.RoleUser, const []byte("msg"), const []byte(""), const []byte(""))
 	}
 	dropped := CompactConversation(&conv, 4)
 	t.AssertEqUint(u64(dropped), 6, "dropped 6 oldest messages")
