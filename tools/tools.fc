@@ -9,6 +9,7 @@
 package tools with FS, Exec, Div
 
 import (
+	"std/bufio"
 	"std/json"
 	"std/strings"
 	"github.com/fincore-lang/pi/extensions"
@@ -17,12 +18,12 @@ import (
 const MaxToolBuf usize = 65536
 
 // Runner owns all scratch buffers for executing tool calls (zero heap, zero globals, reentrant).
+// `ioBuf` is shared across streaming `edit` (via `std/bufio.CopyRange`, unbounded file size!) and `bash`.
 type Runner struct {
-	readBuf [MaxToolBuf]byte
-	outBuf  [MaxToolBuf]byte
-	argA    [512]byte
-	argB    [MaxToolBuf]byte
-	argC    [MaxToolBuf]byte
+	ioBuf [MaxToolBuf]byte
+	argA  [512]byte
+	argB  [MaxToolBuf]byte
+	argC  [MaxToolBuf]byte
 }
 
 func copyBytes(dst []byte, src const []byte) usize {
@@ -36,13 +37,13 @@ func copyBytes(dst []byte, src const []byte) usize {
 	return n
 }
 
-// RunRead reads a file into `out` (truncated cleanly at len(out)).
+// RunRead reads up to `len(out)` bytes from `path` via `FS.ReadFileAt` (works on any file size!).
 func (r *Runner) RunRead(fs FS, path string, out []byte) usize {
-	n, err := fs.ReadFileInto(path, r.readBuf[:])
+	n, err := fs.ReadFileAt(path, 0, out)
 	if err != nil {
 		return formatTo(out, "error: failed to read %s", path)
 	}
-	return copyBytes(out, r.readBuf[:n])
+	return n
 }
 
 // RunWrite writes `content` to `path`.
@@ -53,41 +54,82 @@ func RunWrite(fs FS, path string, content const []byte, out []byte) usize {
 	return formatTo(out, "wrote %d bytes to %s", u64(len(content)), path)
 }
 
-// RunEdit replaces the first exact occurrence of `oldStr` with `newStr` in `path`.
+// RunEdit replaces the first exact occurrence of `oldStr` with `newStr` in `path`
+// using streaming scan + `std/bufio.CopyRange` (unbounded file size, zero full-file copy buffer!).
 func (r *Runner) RunEdit(fs FS, path string, oldStr const []byte, newStr const []byte, out []byte) usize {
 	if len(oldStr) == 0 {
 		return formatTo(out, "error: edit 'old' target cannot be empty")
 	}
-	n, err := fs.ReadFileInto(path, r.readBuf[:])
-	if err != nil {
+	if len(oldStr) > MaxToolBuf/2 {
+		return formatTo(out, "error: edit 'old' target exceeds max pattern size")
+	}
+	fileSz, szErr := fs.FileSize(path)
+	if szErr != nil {
 		return formatTo(out, "error: failed to read %s", path)
 	}
-	src := r.readBuf[:n]
-	pos, found := strings.Index(src, oldStr)
+	// Stream-scan `path` with overlap `len(oldStr)-1` to locate the first match at any offset.
+	found := false
+	var matchOff u64 = 0
+	var scanOff u64 = 0
+	overlap := len(oldStr) - 1
+	stepStride := u64(MaxToolBuf - overlap)
+	if stepStride == 0 {
+		stepStride = 1
+	}
+	maxScan := fileSz + 1
+	for step := u64(0); step < maxScan && scanOff < fileSz; step++ {
+		n, rerr := fs.ReadFileAt(path, scanOff, r.ioBuf[:])
+		if rerr != nil {
+			return formatTo(out, "error: failed to read %s", path)
+		}
+		if n == 0 {
+			break
+		}
+		if pos, ok := strings.Index(r.ioBuf[:n], oldStr); ok {
+			matchOff = scanOff + u64(pos)
+			found = true
+			break
+		}
+		if n < MaxToolBuf {
+			break
+		}
+		scanOff += stepStride
+	}
 	if !found {
 		return formatTo(out, "error: target text not found in %s", path)
 	}
-	newLen := n - len(oldStr) + len(newStr)
-	if newLen > MaxToolBuf {
-		return formatTo(out, "error: edited file exceeds %d-byte static buffer", u64(MaxToolBuf))
-	}
-	p := usize(0)
-	for i := usize(0); i < pos; i++ {
-		r.outBuf[p] = src[i]
-		p++
-	}
-	for i := usize(0); i < len(newStr); i++ {
-		r.outBuf[p] = newStr[i]
-		p++
-	}
-	for i := pos + len(oldStr); i < n; i++ {
-		r.outBuf[p] = src[i]
-		p++
-	}
-	if werr := fs.WriteFile(path, r.outBuf[:p]); werr != nil {
+	var tmpBuf [560]byte
+	tl := formatTo(tmpBuf[:], "%s.pi_edit.tmp", path)
+	tmpPath := string(tmpBuf[:tl])
+	_ = fs.RemoveAll(tmpPath)
+	if werr := fs.WriteFile(tmpPath, r.ioBuf[:0]); werr != nil {
 		return formatTo(out, "error: failed to write edited %s", path)
 	}
-	return formatTo(out, "edited %s (%d -> %d bytes)", path, u64(n), u64(p))
+	if matchOff > 0 {
+		if cerr := bufio.CopyRange(fs, path, tmpPath, 0, matchOff, r.ioBuf[:]); cerr != nil {
+			_ = fs.RemoveAll(tmpPath)
+			return formatTo(out, "error: failed to stream prefix of %s", path)
+		}
+	}
+	if len(newStr) > 0 {
+		if aerr := fs.AppendFile(tmpPath, newStr); aerr != nil {
+			_ = fs.RemoveAll(tmpPath)
+			return formatTo(out, "error: failed to write replacement for %s", path)
+		}
+	}
+	tailOff := matchOff + u64(len(oldStr))
+	if tailOff < fileSz {
+		if cerr := bufio.CopyRange(fs, path, tmpPath, tailOff, fileSz-tailOff, r.ioBuf[:]); cerr != nil {
+			_ = fs.RemoveAll(tmpPath)
+			return formatTo(out, "error: failed to stream suffix of %s", path)
+		}
+	}
+	if rerr := fs.Rename(tmpPath, path); rerr != nil {
+		_ = fs.RemoveAll(tmpPath)
+		return formatTo(out, "error: failed to replace %s", path)
+	}
+	newSz := fileSz - u64(len(oldStr)) + u64(len(newStr))
+	return formatTo(out, "edited %s (%d -> %d bytes)", path, fileSz, newSz)
 }
 
 // RunBash executes `cmd` via `/bin/sh -c` with an EMPTY environment (so API keys
@@ -104,7 +146,7 @@ func (r *Runner) RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
 	args[0] = "-c"
 	args[1] = string(wrapped[:wn])
 	var emptyEnv [0]string
-	st, n, err := ex.Run("/bin/sh", args[:], emptyEnv[:], "", r.outBuf[:])
+	st, n, err := ex.Run("/bin/sh", args[:], emptyEnv[:], "", r.ioBuf[:])
 	if err != nil {
 		return formatTo(out, "error: exec failed")
 	}
@@ -115,7 +157,7 @@ func (r *Runner) RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
 		cp = rem
 	}
 	for i := usize(0); i < cp; i++ {
-		out[p+i] = r.outBuf[i]
+		out[p+i] = r.ioBuf[i]
 	}
 	return p + cp
 }
