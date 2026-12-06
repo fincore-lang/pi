@@ -1,6 +1,6 @@
 // Package tui provides the minimalist interactive ANSI terminal interface for finc-pi.
 // Capability ceiling: `Stdio, Div` ONLY — zero FS, zero Net, zero Exec, zero Env.
-package tui with Stdio, Div
+package tui with Stdio, Guarded
 
 const (
 	AnsiReset  = "\x1b[0m"
@@ -73,7 +73,7 @@ func PrintToolResult(io Stdio, res const []byte, replayed bool) {
 
 // ReadLine reads one newline-terminated prompt line from stdin into `dst`.
 // Returns `(lineLen, eof)`.
-func ReadLine(io Stdio, dst []byte) (usize, bool) with Div {
+func ReadLine(io Stdio, dst []byte) (usize, bool) with Guarded {
 	pos := usize(0)
 	var ch [1]byte
 	for {

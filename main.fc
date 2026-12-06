@@ -3,7 +3,7 @@
 // Built 100% in FinCore: zero libc, zero OpenSSL, zero Node/GC, zero globals,
 // native TLS 1.3, tree-structured durable WAL (crash recovery + time-travel /fork),
 // and compile-time capability isolation across every package.
-package main with Stdio, Env, FS, Exec, Net, Syscall, Div, Unsafe
+package main with Stdio, Env, FS, Exec, Net, Syscall, Guarded, Unsafe
 
 import (
 	"std/strings"
@@ -64,7 +64,7 @@ func (a *App) loadAPIKey(env Env, provider u8) usize {
 	return 0
 }
 
-func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg llm.Config, walPath string, prompt const []byte) error with Div, Unsafe {
+func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg llm.Config, walPath string, prompt const []byte) error with Guarded, Unsafe {
 	if a.conv.Count+4 >= protocol.MaxMessages {
 		_ = extensions.CompactConversation(&a.conv, 12)
 	}
@@ -126,7 +126,7 @@ func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg
 
 // runSelfTest verifies the full agent stack offline (protocol + pure extensions +
 // durable WAL persistence/replay/fork + isolated read/write/edit/bash tools).
-func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Div {
+func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Guarded {
 	a.conv.Reset()
 	a.sessStore.Reset()
 
@@ -193,7 +193,7 @@ func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Div {
 	return io.WriteStdout(msg[:mn])
 }
 
-func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Div, Unsafe {
+func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Guarded, Unsafe {
 	var app App
 	provider := protocol.ProviderOllama
 	if k, ok := env.GetEnv("ANTHROPIC_API_KEY"); ok && len(k) > 0 {

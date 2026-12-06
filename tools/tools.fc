@@ -6,7 +6,7 @@
 //
 // Capability ceiling: `FS, Exec, Div` ONLY — strictly isolated from `Net`, `Env`,
 // and `Globals` by FinCore's compiler (`E5004`). Tool code cannot read API keys or exfiltrate data.
-package tools with FS, Exec, Div
+package tools with FS, Exec, Guarded
 
 import (
 	"std/bufio"
@@ -135,7 +135,7 @@ func (r *Runner) RunEdit(fs FS, path string, oldStr const []byte, newStr const [
 // RunBash executes `cmd` via `/bin/sh -c` with an EMPTY environment (so API keys
 // held by main/env are NEVER leaked into tool subprocesses!), guarded by the
 // pure `extensions.GuardBashCommand` policy.
-func (r *Runner) RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
+func (r *Runner) RunBash(ex Exec, cmd const []byte, out []byte) usize with Guarded {
 	ok, reason := extensions.GuardBashCommand(cmd)
 	if !ok {
 		return formatTo(out, "blocked: %s", reason)
@@ -164,7 +164,7 @@ func (r *Runner) RunBash(ex Exec, cmd const []byte, out []byte) usize with Div {
 
 // Dispatch executes one tool call (`read`/`write`/`edit`/`bash`) from JSON `argsJSON`
 // and writes the tool result text into `out`.
-func (r *Runner) Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []byte, out []byte) usize with Div {
+func (r *Runner) Dispatch(fs FS, ex Exec, name const []byte, argsJSON const []byte, out []byte) usize with Guarded {
 	if strings.EqualStr(name, "read") {
 		if rawP, ok := json.GetString(argsJSON, "path"); ok {
 			pl := json.UnescapeInto(r.argA[:], rawP)
