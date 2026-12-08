@@ -3,7 +3,7 @@
 // Built 100% in FinCore: zero libc, zero OpenSSL, zero Node/GC, zero globals,
 // native TLS 1.3, tree-structured durable WAL (crash recovery + time-travel /fork),
 // and compile-time capability isolation across every package.
-package main with Stdio, Env, FS, Exec, Syscall, Guarded, Unsafe
+package main with Stdio, Env, FS, Exec, Syscall, Guarded
 
 import (
 	"std/net"
@@ -65,7 +65,7 @@ func (a *App) loadAPIKey(env Env, provider u8) usize {
 	return 0
 }
 
-func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, n net.Net, sys Syscall, cfg llm.Config, walPath string, prompt const []byte) error with Guarded, Unsafe {
+func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, n net.Net, sys Syscall, cfg llm.Config, walPath string, prompt const []byte) error with Guarded {
 	if a.conv.Count+4 >= protocol.MaxMessages {
 		_ = extensions.CompactConversation(&a.conv, 12)
 	}
@@ -194,7 +194,7 @@ func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Guarded {
 	return io.WriteStdout(msg[:mn])
 }
 
-func main(io Stdio, env Env, fs FS, ex Exec, netCap net.Net, sys Syscall) error with Guarded, Unsafe {
+func main(io Stdio, env Env, fs FS, ex Exec, netCap net.Net, sys Syscall) error with Guarded {
 	var app App
 	provider := protocol.ProviderOllama
 	if k, ok := env.GetEnv("ANTHROPIC_API_KEY"); ok && len(k) > 0 {

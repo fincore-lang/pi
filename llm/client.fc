@@ -3,7 +3,7 @@
 //
 // Capability ceiling: `Syscall, Guarded, Unsafe, StreamSink` ONLY — cannot read files (`FS`),
 // cannot execute shells (`Exec`), cannot read `Env`, and holds ZERO `Globals`.
-package llm with Syscall, Guarded, Unsafe, StreamSink
+package llm with Syscall, Guarded, StreamSink
 
 import (
 	"std/os"
@@ -57,7 +57,7 @@ func parseHexUsize(s const []byte) usize {
 // StreamTurn sends `conv` to the configured provider over pure-FinCore TLS 1.3
 // (or plain HTTP for local Ollama), parses SSE events in real time, emits each
 // streamed text token via `effect StreamSink`, and populates `turn`.
-func (c *Client) StreamTurn(n net.Net, sys Syscall, cfg Config, conv const *protocol.Conversation, turn *protocol.TurnResult) error with Guarded, Unsafe, StreamSink {
+func (c *Client) StreamTurn(n net.Net, sys Syscall, cfg Config, conv const *protocol.Conversation, turn *protocol.TurnResult) error with Guarded, StreamSink {
 	turn.Reset()
 	bodyLen := protocol.BuildRequestJSON(&c.reqJson, cfg.Provider, cfg.Model, conv, 4096)
 	if bodyLen == 0 || c.reqJson.Overflowed() {

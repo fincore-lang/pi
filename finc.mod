@@ -1,3 +1,3 @@
 module github.com/fincore-lang/pi
 
-finc 0.46.0
+finc 0.48.0
