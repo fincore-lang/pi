@@ -3,9 +3,10 @@
 // Built 100% in FinCore: zero libc, zero OpenSSL, zero Node/GC, zero globals,
 // native TLS 1.3, tree-structured durable WAL (crash recovery + time-travel /fork),
 // and compile-time capability isolation across every package.
-package main with Stdio, Env, FS, Exec, Net, Syscall, Guarded, Unsafe
+package main with Stdio, Env, FS, Exec, Syscall, Guarded, Unsafe
 
 import (
+	"std/net"
 	"std/strings"
 	"github.com/fincore-lang/pi/protocol"
 	"github.com/fincore-lang/pi/extensions"
@@ -64,7 +65,7 @@ func (a *App) loadAPIKey(env Env, provider u8) usize {
 	return 0
 }
 
-func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg llm.Config, walPath string, prompt const []byte) error with Guarded, Unsafe {
+func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, n net.Net, sys Syscall, cfg llm.Config, walPath string, prompt const []byte) error with Guarded, Unsafe {
 	if a.conv.Count+4 >= protocol.MaxMessages {
 		_ = extensions.CompactConversation(&a.conv, 12)
 	}
@@ -75,7 +76,7 @@ func (a *App) runAgentPrompt(io Stdio, fs FS, ex Exec, net Net, sys Syscall, cfg
 	for step := usize(0); step < 16; step++ {
 		var err error = nil
 		handle {
-			err = a.llmCli.StreamTurn(net, sys, cfg, &a.conv, &a.turn)
+			err = a.llmCli.StreamTurn(n, sys, cfg, &a.conv, &a.turn)
 		} with llm.StreamSink {
 			emitDelta(chunk) -> {
 				_ = io.WriteStdout(chunk)
@@ -193,7 +194,7 @@ func (a *App) runSelfTest(io Stdio, fs FS, ex Exec) error with Guarded {
 	return io.WriteStdout(msg[:mn])
 }
 
-func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Guarded, Unsafe {
+func main(io Stdio, env Env, fs FS, ex Exec, netCap net.Net, sys Syscall) error with Guarded, Unsafe {
 	var app App
 	provider := protocol.ProviderOllama
 	if k, ok := env.GetEnv("ANTHROPIC_API_KEY"); ok && len(k) > 0 {
@@ -257,7 +258,7 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Gu
 	}
 
 	if printLen > 0 {
-		return app.runAgentPrompt(io, fs, ex, net, sys, cfg, walPath, printPrompt[:printLen])
+		return app.runAgentPrompt(io, fs, ex, netCap, sys, cfg, walPath, printPrompt[:printLen])
 	}
 
 	tui.PrintBanner(io, protocol.ProviderName(cfg.Provider), cfg.Model, walPath)
@@ -331,6 +332,6 @@ func main(io Stdio, env Env, fs FS, ex Exec, net Net, sys Syscall) error with Gu
 			}
 			continue
 		}
-		_ = app.runAgentPrompt(io, fs, ex, net, sys, cfg, walPath, line)
+		_ = app.runAgentPrompt(io, fs, ex, netCap, sys, cfg, walPath, line)
 	}
 }
